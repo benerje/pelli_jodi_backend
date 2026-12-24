@@ -1,0 +1,73 @@
+# Render Blueprint for the PelliJodi FastAPI backend.
+#
+# Deploy: Render Dashboard -> New + -> Blueprint -> connect benerje/pelli_jodi_backend.
+# Render reads this file, creates the web service and the Key Value (Redis) instance, and
+# prompts for every environment variable marked `sync: false`. Never commit secret values.
+#
+# Notes:
+# - The web service runs on the free plan (512 MB RAM, spins down after inactivity).
+# - ENVIRONMENT=development allows Celery eager mode (tasks run inside the API request) and the
+#   static password-reset code. That is convenient for testing but NOT safe for real users:
+#   switch to ENVIRONMENT=production (unset PASSWORD_RESET_STATIC_CODE, set
+#   CELERY_TASK_ALWAYS_EAGER=false, add Celery worker/beat services and a real SMS provider)
+#   before onboarding real accounts.
+# - TRUSTED_HOSTS is wired to Render's own external hostname so FastAPI's TrustedHost middleware
+#   accepts requests to the generated onrender.com URL. Add a custom domain there if you attach one.
+
+services:
+  - type: web
+    name: pellijodi-api
+    runtime: docker
+    plan: free
+    region: singapore
+    healthCheckPath: /health/live/
+    envVars:
+      - key: ENVIRONMENT
+        value: development
+      - key: DEBUG
+        value: "false"
+      - key: RUN_MIGRATIONS
+        value: "true"
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_SSL_ROOT_CERT
+        value: /etc/ssl/certs/ca-certificates.crt
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: pellijodi-redis
+          property: connectionString
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: PASSWORD_RESET_STATIC_CODE
+        value: "654321"
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        value: benerjed@gmail.com
+      - key: EMAIL_FROM_NAME
+        value: PelliJodi
+      - key: S3_ENDPOINT_URL
+        value: https://s3.us-east-005.backblazeb2.com
+      - key: S3_REGION
+        value: us-east-005
+      - key: S3_BUCKET
+        value: PelliJodi
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: TRUSTED_HOSTS
+        fromService:
+          type: web
+          name: pellijodi-api
+          envVarKey: RENDER_EXTERNAL_HOSTNAME
+
+  - type: keyvalue
+    name: pellijodi-redis
+    plan: free
+    region: singapore
+    ipAllowList: [] # private network only
+    maxmemoryPolicy: noeviction

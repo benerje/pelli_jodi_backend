@@ -40,6 +40,28 @@ Nginx terminates plain HTTP inside the compose network. Put a TLS-terminating lo
 managed ingress in front for HTTPS, and keep `TRUST_PROXY_HEADERS=true` only when a trusted proxy
 overwrites `X-Forwarded-For` (as `docker/nginx.conf` does).
 
+## Render deployment
+
+The repo includes a Render Blueprint (`render.yaml`) that provisions a Docker web service and a
+free Render Key Value (Redis-compatible) instance in the Singapore region:
+
+1. In the Render Dashboard, choose **New + → Blueprint** and connect `benerje/pelli_jodi_backend`.
+2. Render prompts for the secret variables marked `sync: false`:
+   `DATABASE_URL` (TiDB Cloud URL), `BREVO_API_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`.
+   `JWT_SECRET_KEY` is generated automatically; `TRUSTED_HOSTS` is wired to Render's external
+   hostname (`RENDER_EXTERNAL_HOSTNAME`).
+3. Deploy. The Docker entrypoint runs `alembic upgrade head` (`RUN_MIGRATIONS=true`) and Uvicorn
+   listens on the injected `$PORT`. Check `https://<service>.onrender.com/health/ready/`.
+
+The Blueprint starts with `ENVIRONMENT=development` so Celery runs eagerly inside the API process
+(no worker dynos on the free plan) and the static password-reset code is allowed. That is for
+testing only — for real users switch to `ENVIRONMENT=production`, unset
+`PASSWORD_RESET_STATIC_CODE`, set `CELERY_TASK_ALWAYS_EAGER=false`, add Celery worker and beat
+services on a paid instance, and configure a real SMS provider.
+
+On Linux containers the managed-PostgreSQL CA bundle is `/etc/ssl/certs/ca-certificates.crt`
+(installed in the Docker image), not the macOS `/etc/ssl/cert.pem`.
+
 ## Environment variables
 
 `.env.example` documents the production set. Summary:
@@ -134,5 +156,11 @@ environment secrets, applying migrations before rolling API containers.
 
 The Expo app reads `EXPO_PUBLIC_API_URL` (default `http://127.0.0.1:8000/api/v1` on iOS and
 `http://10.0.2.2:8000/api/v1` on Android emulators). Point staging/production builds at the public
-HTTPS API; no contract change is required. Set `EXPO_PUBLIC_USE_MOCK_DATA=true` only for offline
-preview.
+HTTPS API; no contract change is required. Create `pellijodi-mobile/.env.example`-style `.env`:
+
+```bash
+EXPO_PUBLIC_API_URL=https://<service>.onrender.com/api/v1
+```
+
+Expo inlines `EXPO_PUBLIC_*` at bundle time, so restart Metro with `npx expo start -c` after
+changing it. `TRUSTED_HOSTS` on the backend must include the hostname the app calls.

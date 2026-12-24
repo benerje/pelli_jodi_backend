@@ -9,7 +9,7 @@ WORKDIR /app
 
 # Pillow wheels still need the JPEG/PNG runtime libraries on slim images.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libjpeg62-turbo zlib1g \
+    && apt-get install -y --no-install-recommends ca-certificates libjpeg62-turbo zlib1g \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements ./requirements
@@ -29,4 +29,5 @@ USER appuser
 EXPOSE 8000
 
 ENTRYPOINT ["entrypoint.sh"]
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# Managed hosts (Render, Railway, Cloudflare Containers, ...) inject PORT; local Docker falls back to 8000.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
