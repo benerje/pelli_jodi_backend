@@ -1,0 +1,9 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "pelli-jodi-backend",
+  "main": "cloudflare-worker/src/main.py",
+  "compatibility_date": "2026-12-24",
+  "compatibility_flags": [
+    "python_workers"
+  ]
+}

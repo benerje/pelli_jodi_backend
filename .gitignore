@@ -26,9 +26,10 @@ coverage.xml
 *.log
 
 # Local runtime data
-media/
+/media/
 *.sqlite3
 celerybeat-schedule*
+.wrangler/
 
 # Editors / OS
 .idea/
