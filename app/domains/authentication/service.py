@@ -16,6 +16,7 @@ from app.infrastructure.cache.redis import cache
 from app.infrastructure.database.models import (
     Device,
     LoginHistory,
+    PasswordResetToken,
     RevokedToken,
     User,
     UserSession,
@@ -194,6 +195,20 @@ class AuthService:
         )
 
     @staticmethod
+    async def _active_reset_token(db: AsyncSession, identifier: str) -> PasswordResetToken | None:
+        result = await db.execute(
+            select(PasswordResetToken)
+            .where(
+                PasswordResetToken.identifier == identifier,
+                PasswordResetToken.consumed_at.is_(None),
+                PasswordResetToken.expires_at > utcnow(),
+            )
+            .order_by(PasswordResetToken.created_at.desc())
+            .limit(1)
+        )
+        return result.scalar_one_or_none()
+
+    @staticmethod
     async def forgot_password(db: AsyncSession, identifier: str, ip_address: str | None) -> dict:
         settings = get_settings()
         response = {
@@ -211,17 +226,31 @@ class AuthService:
         )
         if not allowed:
             raise RateLimitError('Too many reset requests from this network. Please try again later.')
-        if await cache.get_json(f'pwdreset:cooldown:{identifier}'):
-            raise RateLimitError(f'Please wait {settings.password_reset_resend_seconds} seconds before requesting another code.')
+
+        now = utcnow()
+        active = await AuthService._active_reset_token(db, identifier)
+        if active and active.created_at > now - timedelta(seconds=settings.password_reset_resend_seconds):
+            raise RateLimitError(
+                f'Please wait {settings.password_reset_resend_seconds} seconds before requesting another code.'
+            )
 
         code = settings.password_reset_static_code or f'{secrets.randbelow(1_000_000):06d}'
-        await cache.set_json(
-            f'pwdreset:code:{identifier}',
-            {'hash': hash_reset_code(identifier, code)},
-            settings.password_reset_ttl_seconds,
+        # Invalidate previous active tokens for this identifier, then store the new one in DB.
+        # DB storage is the source of truth so reset works across Worker isolates.
+        await db.execute(
+            update(PasswordResetToken)
+            .where(PasswordResetToken.identifier == identifier, PasswordResetToken.consumed_at.is_(None))
+            .values(consumed_at=now)
         )
-        await cache.set_json(f'pwdreset:cooldown:{identifier}', 1, settings.password_reset_resend_seconds)
-        await cache.delete(f'pwdreset:attempts:{identifier}', f'pwdreset:lock:{identifier}')
+        db.add(
+            PasswordResetToken(
+                identifier=identifier,
+                code_hash=hash_reset_code(identifier, code),
+                expires_at=now + timedelta(seconds=settings.password_reset_ttl_seconds),
+                attempts=0,
+            )
+        )
+        await db.commit()
 
         user = await AuthService._find_user(db, identifier)
         if user:
@@ -241,20 +270,23 @@ class AuthService:
             raise DomainError(
                 'weak_password', f'Password must be at least {settings.password_min_length} characters.'
             )
-        if await cache.get_json(f'pwdreset:lock:{identifier}'):
-            raise RateLimitError('Too many incorrect reset attempts. Request a new code later.')
-        payload = await cache.get_json(f'pwdreset:code:{identifier}')
-        if not payload or not hmac.compare_digest(payload['hash'], hash_reset_code(identifier, code)):
-            attempts = await cache.increment(f'pwdreset:attempts:{identifier}', settings.password_reset_ttl_seconds)
-            if attempts >= settings.password_reset_max_attempts:
-                await cache.set_json(f'pwdreset:lock:{identifier}', 1, 900)
-                await cache.delete(f'pwdreset:code:{identifier}')
+
+        token = await AuthService._active_reset_token(db, identifier)
+        if not token or token.attempts >= settings.password_reset_max_attempts:
+            raise DomainError('invalid_reset_code', 'The reset code is invalid or has expired.')
+
+        if not hmac.compare_digest(token.code_hash, hash_reset_code(identifier, code)):
+            token.attempts += 1
+            if token.attempts >= settings.password_reset_max_attempts:
+                token.consumed_at = utcnow()
+            await db.commit()
             raise DomainError('invalid_reset_code', 'The reset code is invalid or has expired.')
 
         user = await AuthService._find_user(db, identifier)
         if not user:
             raise DomainError('invalid_reset_code', 'The reset code is invalid or has expired.')
         user.password_hash = await run_in_threadpool(hash_secret, new_password)
+        token.consumed_at = utcnow()
         await db.execute(
             update(UserSession)
             .where(UserSession.user_id == user.id, UserSession.is_active.is_(True))

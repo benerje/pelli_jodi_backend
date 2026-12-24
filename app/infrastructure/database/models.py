@@ -43,6 +43,17 @@ class TimeStampedModel(UUIDModel):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
 
+class PasswordResetToken(TimeStampedModel):
+    __tablename__ = 'password_reset_tokens'
+    __table_args__ = (Index('ix_password_reset_identifier_expires', 'identifier', 'expires_at'),)
+
+    identifier: Mapped[str] = mapped_column(String(254))
+    code_hash: Mapped[str] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class User(TimeStampedModel):
     __tablename__ = 'users'
     __table_args__ = (
