@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     refresh_token_days: int = 30
 
     password_min_length: int = 8
-    password_reset_static_code: str | None = '654321'
+    password_reset_static_code: str | None = None
     password_reset_ttl_seconds: int = 600
     password_reset_resend_seconds: int = 60
     password_reset_max_attempts: int = 5

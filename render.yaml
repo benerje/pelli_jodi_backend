@@ -41,8 +41,8 @@ services:
           property: connectionString
       - key: JWT_SECRET_KEY
         generateValue: true
-      - key: PASSWORD_RESET_STATIC_CODE
-        value: "654321"
+      # PASSWORD_RESET_STATIC_CODE is for local/dev only. Leave unset in deployed
+      # environments so forgot-password generates a real random code.
       - key: BREVO_API_KEY
         sync: false
       - key: EMAIL_FROM
