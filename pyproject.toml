@@ -1,3 +1,18 @@
+# Cloudflare Workers Builds auto-detects Python projects and runs `pip install .`
+# before deploying. The Worker runtime dependencies are already bundled into
+# python_modules/ for Wrangler, so declare an empty package to keep that step a no-op.
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pellijodi-backend"
+version = "0.0.0"
+dependencies = []
+
+[tool.setuptools]
+packages = []
+
 [tool.ruff]
 target-version = "py313"
 line-length = 120
