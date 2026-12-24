@@ -53,7 +53,89 @@ def _post_json(url: str, payload: object, token: str | None = None, timeout: int
         return int(response.status)
 
 
-def _send_email(to_address: str, subject: str, body: str) -> str:
+def password_reset_email(code: str) -> tuple[str, str, str]:
+    subject = 'Your PelliJodi password reset code'
+    text = (
+        f'Your PelliJodi password reset code is {code}.\n\n'
+        'It expires in 10 minutes. If you did not request this, you can ignore this email.'
+    )
+    html = '''<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PelliJodi password reset</title>
+  </head>
+  <body style="margin:0;padding:0;background:#FBF6F0;font-family:Georgia,'Times New Roman',serif;color:#3A2A22;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#FBF6F0;padding:24px 12px;">
+      <tr>
+        <td align="center">
+          <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#FFFDF9;border:1px solid #EADBCB;border-radius:20px;overflow:hidden;box-shadow:0 8px 28px rgba(90,45,31,0.08);">
+            <tr>
+              <td style="background:linear-gradient(135deg,#7A2E2E 0%,#A34A2A 45%,#C98A3A 100%);padding:28px 28px 22px;text-align:center;">
+                <div style="font-size:13px;letter-spacing:3px;text-transform:uppercase;color:#F7E7C6;">PelliJodi</div>
+                <div style="margin-top:10px;font-size:30px;line-height:1.2;color:#FFF8EF;font-weight:700;">Pelli Pandiri</div>
+                <div style="margin-top:8px;font-size:14px;color:#F6E6D2;">A warm step back to your matrimony journey</div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:8px 28px 0;text-align:center;">
+                <div style="height:4px;background:linear-gradient(90deg,#F3D9A6,#D4A24C,#F3D9A6);border-radius:999px;margin:18px 0 0;"></div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:28px 32px 10px;text-align:center;">
+                <div style="display:inline-block;padding:8px 16px;background:#FFF4DE;border:1px solid #F0D9A8;border-radius:999px;color:#8A4B1A;font-size:12px;letter-spacing:1.5px;text-transform:uppercase;font-family:Arial,Helvetica,sans-serif;">Password Reset</div>
+                <h1 style="margin:18px 0 10px;font-size:28px;line-height:1.3;color:#5A2D1F;font-weight:700;">Reset your password</h1>
+                <p style="margin:0;font-size:16px;line-height:1.7;color:#6A564B;font-family:Arial,Helvetica,sans-serif;">
+                  Use the code below to reset your PelliJodi password. This keeps your account safe while you continue your search.
+                </p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:18px 32px 8px;text-align:center;">
+                <div style="background:#FFF8EE;border:1px solid #EBCF9A;border-radius:16px;padding:22px 16px;">
+                  <div style="font-size:12px;letter-spacing:2px;text-transform:uppercase;color:#8A5A2B;font-family:Arial,Helvetica,sans-serif;">Your verification code</div>
+                  <div style="margin-top:12px;font-size:40px;line-height:1;letter-spacing:10px;font-weight:700;color:#7A2E2E;font-family:Arial,Helvetica,sans-serif;">__CODE__</div>
+                </div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:10px 32px 0;text-align:center;">
+                <p style="margin:0;font-size:14px;line-height:1.7;color:#7A675C;font-family:Arial,Helvetica,sans-serif;">
+                  This code expires in <strong style="color:#5A2D1F;">10 minutes</strong>.
+                </p>
+                <p style="margin:10px 0 0;font-size:14px;line-height:1.7;color:#7A675C;font-family:Arial,Helvetica,sans-serif;">
+                  If you did not request a password reset, you can safely ignore this email.
+                </p>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:28px 32px 0;">
+                <div style="border-top:1px solid #ECDDCB;"></div>
+              </td>
+            </tr>
+            <tr>
+              <td style="padding:20px 32px 30px;text-align:center;">
+                <p style="margin:0;font-size:13px;line-height:1.7;color:#8A786D;font-family:Arial,Helvetica,sans-serif;">
+                  With warm wishes,<br />
+                  <strong style="color:#7A2E2E;">Team PelliJodi</strong>
+                </p>
+                <p style="margin:14px 0 0;font-size:12px;line-height:1.7;color:#A08F84;font-family:Arial,Helvetica,sans-serif;">
+                  This is an automated message. Please do not share your code with anyone.
+                </p>
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>'''.replace('__CODE__', code)
+    return subject, text, html
+
+
+def _send_email(to_address: str, subject: str, body: str, html: str | None = None) -> str:
     settings = get_settings()
     if settings.brevo_api_key:
         payload = {
@@ -62,6 +144,8 @@ def _send_email(to_address: str, subject: str, body: str) -> str:
             'subject': subject,
             'textContent': body,
         }
+        if html:
+            payload['htmlContent'] = html
         request = urllib.request.Request(
             'https://api.brevo.com/v3/smtp/email',
             data=json.dumps(payload).encode(),
@@ -80,6 +164,8 @@ def _send_email(to_address: str, subject: str, body: str) -> str:
     message['To'] = to_address
     message['Subject'] = subject
     message.set_content(body)
+    if html:
+        message.add_alternative(html, subtype='html')
     with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=15) as smtp:
         smtp.starttls()
         if settings.smtp_username:
@@ -88,7 +174,7 @@ def _send_email(to_address: str, subject: str, body: str) -> str:
     return 'sent'
 
 
-async def _send_email_async(to_address: str, subject: str, body: str) -> str:
+async def _send_email_async(to_address: str, subject: str, body: str, html: str | None = None) -> str:
     settings = get_settings()
     if settings.brevo_api_key:
         from app.infrastructure.worker_compat import fetch_json
@@ -99,6 +185,8 @@ async def _send_email_async(to_address: str, subject: str, body: str) -> str:
             'subject': subject,
             'textContent': body,
         }
+        if html:
+            payload['htmlContent'] = html
         status, _ = await fetch_json(
             'POST',
             'https://api.brevo.com/v3/smtp/email',
@@ -121,12 +209,8 @@ async def _send_password_reset_async(identifier: str, channel: str, code: str) -
     """Worker-runtime delivery using Cloudflare fetch for HTTPS provider calls."""
     settings = get_settings()
     if channel == 'email':
-        return await _send_email_async(
-            identifier,
-            'Your PelliJodi password reset code',
-            f'Your PelliJodi password reset code is {code}.\n\n'
-            'It expires in 10 minutes. If you did not request this, you can ignore this email.',
-        )
+        subject, text, html = password_reset_email(code)
+        return await _send_email_async(identifier, subject, text, html=html)
     if settings.sms_provider == 'noop':
         logger.info('Password reset SMS skipped by noop provider', extra={'channel': 'sms'})
         return 'skipped'
@@ -171,12 +255,8 @@ def send_password_reset(self, identifier: str, channel: str, code: str) -> str:
         return 'queued'
     settings = get_settings()
     if channel == 'email':
-        return _send_email(
-            identifier,
-            'Your PelliJodi password reset code',
-            f'Your PelliJodi password reset code is {code}.\n\n'
-            'It expires in 10 minutes. If you did not request this, you can ignore this email.',
-        )
+        subject, text, html = password_reset_email(code)
+        return _send_email(identifier, subject, text, html=html)
     if settings.sms_provider == 'noop':
         logger.info('Password reset SMS skipped by noop provider', extra={'channel': 'sms'})
         return 'skipped'
