@@ -1,0 +1,47 @@
+[tool.ruff]
+target-version = "py313"
+line-length = 120
+extend-exclude = [".venv", ".pytest_cache", ".ruff_cache", "migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "RUF", "BLE", "S", "ASYNC"]
+ignore = [
+    "RUF012",
+    "RUF059",
+    "B008",  # FastAPI dependency defaults (Depends/File/Form) are the framework's intended API.
+    "S101",  # asserts are used for internal invariants and tests.
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S105", "S106", "S311", "BLE001", "S110"]
+"scripts/**" = ["BLE001", "S603", "S607"]
+"loadtests/**" = ["S311"]  # simulated load-test data does not need a CSPRNG
+"app/core/config.py" = ["S105"]  # development-only default secret, rejected in production
+"migrations/env.py" = ["E402"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+pythonpath = ["."]
+testpaths = ["tests"]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+]
+
+[tool.coverage.run]
+source = ["app"]
+concurrency = ["thread", "greenlet"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+]
+
+[tool.mypy]
+python_version = "3.13"
+plugins = []
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = true
