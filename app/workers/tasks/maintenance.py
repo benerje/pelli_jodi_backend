@@ -6,10 +6,10 @@ from sqlalchemy.engine import CursorResult
 
 from app.infrastructure.database.models import LoginHistory, RevokedToken, Subscription, utcnow
 from app.infrastructure.database.session import SyncSessionLocal
-from app.workers.celery_app import celery_app
+from app.workers.task_compat import shared_task
 
 
-@celery_app.task
+@shared_task()
 def expire_subscriptions() -> int:
     with SyncSessionLocal() as db:
         result = db.execute(
@@ -21,7 +21,7 @@ def expire_subscriptions() -> int:
         return cast(CursorResult[Any], result).rowcount
 
 
-@celery_app.task
+@shared_task()
 def cleanup_login_history() -> int:
     with SyncSessionLocal() as db:
         result = db.execute(delete(LoginHistory).where(LoginHistory.created_at < utcnow() - timedelta(days=90)))
@@ -29,7 +29,7 @@ def cleanup_login_history() -> int:
         return cast(CursorResult[Any], result).rowcount
 
 
-@celery_app.task
+@shared_task()
 def cleanup_revoked_tokens() -> int:
     with SyncSessionLocal() as db:
         result = db.execute(delete(RevokedToken).where(RevokedToken.expires_at < utcnow()))

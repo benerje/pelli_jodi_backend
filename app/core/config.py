@@ -1,7 +1,11 @@
+import sys
 from functools import lru_cache
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Cloudflare Python Workers have no separate Celery worker process; tasks run eagerly in-isolate.
+IS_WORKER_RUNTIME = sys.platform == 'emscripten'
 
 
 class Settings(BaseSettings):
@@ -106,7 +110,7 @@ class Settings(BaseSettings):
                 raise ValueError('a real SMS provider is required in production')
             if self.sms_provider == 'webhook' and not self.sms_webhook_url:
                 raise ValueError('sms_webhook_url is required for the webhook SMS provider')
-            if self.celery_task_always_eager:
+            if self.celery_task_always_eager and not IS_WORKER_RUNTIME:
                 raise ValueError('celery_task_always_eager must be false in production')
             if not self.trusted_hosts.strip() or '*' in [host.strip() for host in self.trusted_hosts.split(',')]:
                 raise ValueError('trusted_hosts must list explicit production hostnames')

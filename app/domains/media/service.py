@@ -14,6 +14,7 @@ from app.domains.profiles.service import ProfileService, get_own_profile, invali
 from app.infrastructure.database.models import ProfilePhoto
 from app.infrastructure.database.transactions import after_commit
 from app.infrastructure.storage.service import save_object
+from app.shared.async_utils import maybe_await
 
 EXTENSIONS = {'JPEG': 'jpg', 'PNG': 'png', 'WEBP': 'webp'}
 
@@ -46,7 +47,7 @@ class PhotoService:
         data = await upload.read()
         extension, width, height = validate_image(data, upload.content_type or '')
         object_key = f'profiles/{profile.id}/{uuid.uuid4()}.{extension}'
-        save_object(object_key, data, upload.content_type or 'image/jpeg')
+        await maybe_await(save_object(object_key, data, upload.content_type or 'image/jpeg'))
         is_first = not profile.photos
         next_order = (await db.scalar(select(func.max(ProfilePhoto.sort_order)).where(ProfilePhoto.profile_id == profile.id)) or 0) + 1
         photo = ProfilePhoto(

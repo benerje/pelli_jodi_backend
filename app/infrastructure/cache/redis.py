@@ -10,10 +10,13 @@ from typing import Any
 import redis.asyncio as redis
 from redis.exceptions import RedisError
 
-from app.core.config import get_settings
+from app.core.config import IS_WORKER_RUNTIME, get_settings
 
 logger = logging.getLogger(__name__)
 MISSING = object()
+# The Workers runtime cannot open TLS/TCP Redis connections reliably; any failure falls back
+# to the process-local TTL cache instead of failing the request.
+_CACHE_ERRORS: tuple[type[BaseException], ...] = (Exception,) if IS_WORKER_RUNTIME else (RedisError, OSError)
 
 
 class LocalTTLCache:
@@ -50,24 +53,63 @@ class LocalTTLCache:
         return value
 
 
+class _NullPubSub:
+    """No-op Pub/Sub used by the Worker-local cache fallback."""
+
+    async def subscribe(self, *args, **kwargs) -> None:
+        return None
+
+    async def unsubscribe(self, *args, **kwargs) -> None:
+        return None
+
+    async def close(self) -> None:
+        return None
+
+    async def listen(self):
+        while True:
+            await asyncio.Event().wait()
+            yield {}  # pragma: no cover - only reached if the event is ever set
+
+
+class _NullRedisClient:
+    """Stand-in client so in-process WebSocket fan-out still works on Workers."""
+
+    async def publish(self, *args, **kwargs) -> int:
+        return 0
+
+    def pubsub(self) -> _NullPubSub:
+        return _NullPubSub()
+
+
 class SafeRedisCache:
     def __init__(self) -> None:
         settings = get_settings()
-        self.pool = redis.ConnectionPool.from_url(
-            settings.redis_url,
-            max_connections=settings.redis_max_connections,
-            socket_timeout=settings.redis_socket_timeout,
-            socket_connect_timeout=settings.redis_socket_timeout,
-        )
-        self.client = redis.Redis(connection_pool=self.pool)
+        # Workers isolates get a fresh event loop per invocation and cannot hold persistent
+        # TCP/TLS Redis connections; use the in-isolate TTL fallback there.
+        self.use_redis = not IS_WORKER_RUNTIME
+        if self.use_redis:
+            self.pool = redis.ConnectionPool.from_url(
+                settings.redis_url,
+                max_connections=settings.redis_max_connections,
+                socket_timeout=settings.redis_socket_timeout,
+                socket_connect_timeout=settings.redis_socket_timeout,
+            )
+            self.client = redis.Redis(connection_pool=self.pool)
+        else:
+            self.pool = None
+            self.client = _NullRedisClient()
         self.fallback = LocalTTLCache()
         self.metrics = {'hits': 0, 'misses': 0, 'errors': 0}
 
     async def close(self) -> None:
+        if not self.use_redis:
+            return
         await self.client.aclose()
         await self.pool.disconnect()
 
     async def ping(self) -> bool:
+        if not self.use_redis:
+            return False
         try:
             result = self.client.ping()
             return bool(await result if inspect.isawaitable(result) else result)
@@ -79,52 +121,57 @@ class SafeRedisCache:
         logger.warning('Redis %s failed; using local fallback: %s', operation, type(exc).__name__)
 
     async def get_json(self, key: str, default: Any = None) -> Any:
-        try:
-            raw = await self.client.get(key)
-            if raw is None:
-                self.metrics['misses'] += 1
-                return self.fallback.get(key) if self.fallback.get(key) is not None else default
-            self.metrics['hits'] += 1
-            return json.loads(raw)
-        except (RedisError, OSError) as exc:
-            self._error('get', exc)
-            value = self.fallback.get(key)
-            return default if value is None else value
+        if self.use_redis:
+            try:
+                raw = await self.client.get(key)
+                if raw is None:
+                    self.metrics['misses'] += 1
+                    return self.fallback.get(key) if self.fallback.get(key) is not None else default
+                self.metrics['hits'] += 1
+                return json.loads(raw)
+            except _CACHE_ERRORS as exc:
+                self._error('get', exc)
+        value = self.fallback.get(key)
+        return default if value is None else value
 
     async def set_json(self, key: str, value: Any, ttl: int) -> None:
-        try:
-            await self.client.set(key, json.dumps(value, default=str), ex=ttl)
-        except (RedisError, OSError) as exc:
-            self._error('set', exc)
+        if self.use_redis:
+            try:
+                await self.client.set(key, json.dumps(value, default=str), ex=ttl)
+            except _CACHE_ERRORS as exc:
+                self._error('set', exc)
         self.fallback.set(key, value, ttl)
 
     async def add(self, key: str, value: Any, ttl: int) -> bool:
-        try:
-            return bool(await self.client.set(key, value, ex=ttl, nx=True))
-        except (RedisError, OSError) as exc:
-            self._error('add', exc)
-            return self.fallback.add(key, value, ttl)
+        if self.use_redis:
+            try:
+                return bool(await self.client.set(key, value, ex=ttl, nx=True))
+            except _CACHE_ERRORS as exc:
+                self._error('add', exc)
+        return self.fallback.add(key, value, ttl)
 
     async def delete(self, *keys: str) -> None:
         if not keys:
             return
-        try:
-            await self.client.delete(*keys)
-        except (RedisError, OSError) as exc:
-            self._error('delete', exc)
+        if self.use_redis:
+            try:
+                await self.client.delete(*keys)
+            except _CACHE_ERRORS as exc:
+                self._error('delete', exc)
         for key in keys:
             self.fallback.delete(key)
 
     async def increment(self, key: str, ttl: int, amount: int = 1) -> int:
-        try:
-            async with self.client.pipeline(transaction=True) as pipe:
-                pipe.incrby(key, amount)
-                pipe.expire(key, ttl, nx=True)
-                count, _ = await pipe.execute()
-                return int(count)
-        except (RedisError, OSError) as exc:
-            self._error('increment', exc)
-            return self.fallback.incr(key, ttl, amount)
+        if self.use_redis:
+            try:
+                async with self.client.pipeline(transaction=True) as pipe:
+                    pipe.incrby(key, amount)
+                    pipe.expire(key, ttl, nx=True)
+                    count, _ = await pipe.execute()
+                    return int(count)
+            except _CACHE_ERRORS as exc:
+                self._error('increment', exc)
+        return self.fallback.incr(key, ttl, amount)
 
     async def get_or_set_json(self, key: str, builder: Callable[[], Awaitable[Any]], ttl: int) -> Any:
         value = await self.get_json(key, MISSING)

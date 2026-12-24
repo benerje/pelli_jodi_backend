@@ -5,5 +5,17 @@
   "compatibility_date": "2026-12-24",
   "compatibility_flags": [
     "python_workers"
+  ],
+  "build": {
+    "command": "python3 scripts/stage_worker.py"
+  },
+  "vars": {
+    "TRUSTED_HOSTS": "pelli-jodi-backend.benerjed.workers.dev,localhost,127.0.0.1,10.0.2.2,testserver"
+  },
+  "hyperdrive": [
+    {
+      "binding": "HYPERDRIVE",
+      "id": "06acaa85a2b94fbf8464fbf852e245d1"
+    }
   ]
 }

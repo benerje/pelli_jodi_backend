@@ -21,7 +21,14 @@ class ConnectionManager:
     def __init__(self) -> None:
         self.active: dict[str, set[WebSocket]] = {}
         self.listeners: dict[str, asyncio.Task] = {}
-        self.origin_id = uuid.uuid4().hex
+        # Created lazily: Cloudflare Workers forbids os.urandom during module startup.
+        self._origin_id: str | None = None
+
+    @property
+    def origin_id(self) -> str:
+        if self._origin_id is None:
+            self._origin_id = uuid.uuid4().hex
+        return self._origin_id
 
     async def connect(self, channel: str, websocket: WebSocket) -> None:
         await websocket.accept()

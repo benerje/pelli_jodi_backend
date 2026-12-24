@@ -1,25 +1,35 @@
 import asyncio
 from contextlib import asynccontextmanager
 
-import sentry_sdk
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from opentelemetry import trace
-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from prometheus_client import Counter, Histogram, generate_latest
-from sentry_sdk.integrations.fastapi import FastApiIntegration
 from sqlalchemy import text
+
+# Observability SDKs are optional in the Cloudflare Python Workers runtime.
+try:
+    import sentry_sdk
+    from sentry_sdk.integrations.fastapi import FastApiIntegration
+except ImportError:  # pragma: no cover - Worker runtime without sentry-sdk
+    sentry_sdk = None
+    FastApiIntegration = None
+
+try:
+    from opentelemetry import trace
+    from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+    from opentelemetry.sdk.resources import Resource
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import BatchSpanProcessor
+except ImportError:  # pragma: no cover - Worker runtime without OpenTelemetry
+    trace = TracerProvider = Resource = OTLPSpanExporter = BatchSpanProcessor = FastAPIInstrumentor = None
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app.api.v1.router import api_router
-from app.core.config import get_settings
+from app.core.config import IS_WORKER_RUNTIME, get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
 from app.core.middleware import RequestContextMiddleware
@@ -37,21 +47,24 @@ REQUEST_LATENCY = Histogram('pellijodi_http_request_duration_seconds', 'HTTP req
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if settings.sentry_dsn:
+    if settings.sentry_dsn and sentry_sdk is not None:
         sentry_sdk.init(
             dsn=settings.sentry_dsn,
             integrations=[FastApiIntegration()],
             send_default_pii=False,
             environment=settings.environment,
         )
-    if settings.otel_exporter_otlp_endpoint:
+    if settings.otel_exporter_otlp_endpoint and TracerProvider is not None:
         provider = TracerProvider(resource=Resource.create({'service.name': settings.otel_service_name}))
         provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=settings.otel_exporter_otlp_endpoint)))
         trace.set_tracer_provider(provider)
         FastAPIInstrumentor.instrument_app(app)
     yield
-    await cache.close()
-    await dispose_engines()
+    if not IS_WORKER_RUNTIME:
+        # The workers ASGI adapter runs lifespan per request; Worker isolates own their
+        # sockets/connections, so closing shared clients here would break subsequent requests.
+        await cache.close()
+        await dispose_engines()
 
 
 app = FastAPI(
@@ -64,7 +77,10 @@ app = FastAPI(
     openapi_url='/openapi.json',
 )
 
-app.add_middleware(GZipMiddleware, minimum_size=1024)
+if not IS_WORKER_RUNTIME:
+    # Cloudflare's edge already compresses eligible responses; compressing here as well
+    # results in double-gzipped bodies that clients cannot decode.
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.add_middleware(RequestContextMiddleware)
 app.add_middleware(
     TrustedHostMiddleware,

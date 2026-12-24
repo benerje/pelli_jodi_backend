@@ -1,6 +1,6 @@
 from celery import Celery
 
-from app.core.config import get_settings
+from app.core.config import IS_WORKER_RUNTIME, get_settings
 
 settings = get_settings()
 
@@ -17,7 +17,8 @@ celery_app = Celery(
 )
 
 celery_app.conf.update(
-    task_always_eager=settings.celery_task_always_eager,
+    # Cloudflare Workers have no separate Celery worker process or broker; run tasks eagerly.
+    task_always_eager=settings.celery_task_always_eager or IS_WORKER_RUNTIME,
     task_eager_propagates=True,
     task_acks_late=True,
     task_reject_on_worker_lost=True,

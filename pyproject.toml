@@ -1,6 +1,6 @@
-# Cloudflare Workers Builds auto-detects Python projects and runs `pip install .`
-# before deploying. The Worker runtime dependencies are already bundled into
-# python_modules/ for Wrangler, so declare an empty package to keep that step a no-op.
+# Cloudflare Workers Builds runs `pip install .` before `wrangler deploy`. The Worker runtime
+# dependencies are vendored into python_modules/ by `pywrangler sync` (WASM-compatible wheels);
+# keep this list to packages that work in the Workers Python runtime.
 [build-system]
 requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
@@ -8,7 +8,26 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pellijodi-backend"
 version = "0.0.0"
-dependencies = []
+dependencies = [
+  "fastapi>=0.135,<1",
+  "pydantic>=2.12,<3",
+  "pydantic-settings>=2.13,<3",
+  "sqlalchemy>=2.0.45,<2.1",
+  "pg8000>=1.31,<2",
+  "redis>=7.2,<8",
+  "celery>=5.6,<6",
+  "PyJWT>=2.11,<3",
+  "argon2-cffi>=25.1,<26",
+  "httpx>=0.28,<1",
+  "python-multipart>=0.0.24,<1",
+  "Pillow>=12,<13",
+  "pgvector>=0.4.2,<1",
+  "prometheus-client>=0.24,<1",
+  "python-json-logger>=4.0,<5",
+  "email-validator>=2.3,<3",
+  "python-dateutil>=2.9",
+  "packaging>=24",
+]
 
 [tool.setuptools]
 packages = []

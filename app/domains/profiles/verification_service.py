@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from app.core.exceptions import DomainError
 from app.infrastructure.database.models import AuditLog, Profile, ProfileVerification, utcnow
 from app.infrastructure.storage.service import delete_object, read_object, save_object
+from app.shared.async_utils import maybe_await
 
 DOCUMENT_TYPES = {'government_id', 'passport', 'driving_license', 'aadhaar'}
 VERIFICATION_STATUSES = {'pending', 'approved', 'rejected'}
@@ -71,7 +72,7 @@ class VerificationService:
         data = await upload.read()
         extension, _, _ = validate_image(data, upload.content_type or '')
         object_key = f'private/verifications/{profile.id}/{uuid.uuid4()}.{extension}'
-        save_object(object_key, data, upload.content_type or 'image/jpeg')
+        await maybe_await(save_object(object_key, data, upload.content_type or 'image/jpeg'))
         record = ProfileVerification(
             profile_id=profile.id,
             document_type=document_type,
@@ -85,7 +86,7 @@ class VerificationService:
             await db.commit()
         except IntegrityError as exc:
             await db.rollback()
-            delete_object(object_key)
+            await maybe_await(delete_object(object_key))
             raise DomainError('verification_pending', 'A verification request is already under review.', 409) from exc
         return verification_payload(profile, record)
 
