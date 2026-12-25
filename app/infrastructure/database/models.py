@@ -132,6 +132,7 @@ class Profile(TimeStampedModel):
         Index('ix_profiles_recent', 'status', 'created_at'),
         Index('ix_profiles_visibility', 'status', 'visibility'),
         Index('ix_profiles_verification', 'verification_status'),
+        Index('ix_profiles_partner_status', 'partner_id', 'status', 'visibility'),
         CheckConstraint('completion_percentage >= 0 AND completion_percentage <= 100', name='ck_profile_completion'),
     )
 
@@ -153,8 +154,19 @@ class Profile(TimeStampedModel):
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Partner-owned profiles keep a private service User row per profile so existing interests,
+    # discovery, and matching keep working; public ownership is expressed via partner_id/owner_type.
+    partner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey('partners.id', ondelete='CASCADE'), nullable=True)
+    owner_type: Mapped[str] = mapped_column(String(16), default='user')
+    is_locked: Mapped[bool] = mapped_column(Boolean, default=False)
+    contact_number: Mapped[str] = mapped_column(String(20), default='')
+    whatsapp_number: Mapped[str] = mapped_column(String(20), default='')
+    hide_contact: Mapped[bool] = mapped_column(Boolean, default=False)
+    family_location: Mapped[str] = mapped_column(String(160), default='')
+    horoscope_notes: Mapped[str] = mapped_column(Text, default='')
 
     user: Mapped[User] = relationship(back_populates='profile')
+    partner: Mapped['Partner | None'] = relationship(back_populates='profiles')
     location: Mapped['ProfileLocation | None'] = relationship(back_populates='profile', uselist=False)
     religion: Mapped['ProfileReligion | None'] = relationship(back_populates='profile', uselist=False)
     education: Mapped['EducationDetail | None'] = relationship(back_populates='profile', uselist=False)
@@ -175,7 +187,12 @@ class Profile(TimeStampedModel):
 
     @property
     def is_discoverable(self) -> bool:
-        return self.status == 'active' and self.visibility == 'public' and not self.is_deleted
+        return (
+            self.status == 'active'
+            and self.visibility == 'public'
+            and not self.is_deleted
+            and not self.is_locked
+        )
 
 
 class ProfileLocation(TimeStampedModel):
@@ -199,6 +216,7 @@ class ProfileReligion(TimeStampedModel):
     community: Mapped[str] = mapped_column(String(80), default='')
     sub_community: Mapped[str] = mapped_column(String(80), default='')
     gothram: Mapped[str] = mapped_column(String(80), default='')
+    raasi: Mapped[str] = mapped_column(String(64), default='')
     star: Mapped[str] = mapped_column(String(64), default='')
     manglik_status: Mapped[str] = mapped_column(String(32), default='')
 
@@ -615,12 +633,116 @@ class RevokedToken(UUIDModel):
 
 class AuditLog(UUIDModel):
     __tablename__ = 'audit_logs'
-    __table_args__ = (Index('ix_audit_actor_created', 'actor_id', 'created_at'),)
+    __table_args__ = (
+        Index('ix_audit_actor_created', 'actor_id', 'created_at'),
+        Index('ix_audit_partner_created', 'partner_id', 'created_at'),
+    )
 
     actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    partner_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey('partners.id', ondelete='SET NULL'), nullable=True)
     action: Mapped[str] = mapped_column(String(64))
     entity_type: Mapped[str] = mapped_column(String(64))
     entity_id: Mapped[str] = mapped_column(String(64), default='')
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
     event_data: Mapped[dict] = mapped_column('metadata', JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Partner(TimeStampedModel):
+    __tablename__ = 'partners'
+
+    business_name: Mapped[str] = mapped_column(String(160))
+    owner_name: Mapped[str] = mapped_column(String(120), default='')
+    email: Mapped[str] = mapped_column(String(254), unique=True)
+    mobile: Mapped[str] = mapped_column(String(10), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(255), default='')
+    business_type: Mapped[str] = mapped_column(String(40), default='marriage_bureau')
+    business_location: Mapped[str] = mapped_column(String(160), default='')
+    business_address: Mapped[str] = mapped_column(String(300), default='')
+    business_description: Mapped[str] = mapped_column(Text, default='')
+    business_logo_key: Mapped[str] = mapped_column(String(512), default='')
+    contact_email: Mapped[str] = mapped_column(String(254), default='')
+    contact_phone: Mapped[str] = mapped_column(String(20), default='')
+    whatsapp_number: Mapped[str] = mapped_column(String(20), default='')
+    website: Mapped[str] = mapped_column(String(300), default='')
+    social_links: Mapped[list] = mapped_column(JSON, default=list)
+    verification_status: Mapped[str] = mapped_column(String(16), default='unverified')
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # References the partner's active partner_subscriptions.id (kept in sync by the service layer).
+    subscription_id: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+
+    profiles: Mapped[list['Profile']] = relationship(back_populates='partner')
+    sessions: Mapped[list['PartnerSession']] = relationship(back_populates='partner')
+
+
+class PartnerSession(TimeStampedModel):
+    __tablename__ = 'partner_sessions'
+    __table_args__ = (Index('ix_partner_session_active', 'partner_id', 'is_active'),)
+
+    partner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('partners.id', ondelete='CASCADE'))
+    user_agent: Mapped[str] = mapped_column(String(512), default='')
+    ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+
+    partner: Mapped[Partner] = relationship(back_populates='sessions')
+
+    @property
+    def is_valid(self) -> bool:
+        return self.is_active and self.revoked_at is None and self.expires_at > utcnow()
+
+
+class PartnerRevokedToken(UUIDModel):
+    __tablename__ = 'partner_revoked_tokens'
+    __table_args__ = (Index('ix_partner_revoked_expiry', 'expires_at'),)
+
+    jti: Mapped[str] = mapped_column(String(64), unique=True)
+    partner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('partners.id', ondelete='CASCADE'))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revoked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PartnerPlan(TimeStampedModel):
+    __tablename__ = 'partner_plans'
+
+    code: Mapped[str] = mapped_column(String(32), unique=True)
+    name: Mapped[str] = mapped_column(String(80))
+    description: Mapped[str] = mapped_column(String(256), default='')
+    price_paise: Mapped[int] = mapped_column(BigInteger, default=0)
+    duration_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_profiles: Mapped[int] = mapped_column(Integer, default=3)
+    max_active_profiles: Mapped[int] = mapped_column(Integer, default=2)
+    monthly_profile_views: Mapped[int] = mapped_column(Integer, default=100)
+    monthly_contact_requests: Mapped[int] = mapped_column(Integer, default=5)
+    features: Mapped[list] = mapped_column(JSON, default=list)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class PartnerSubscription(TimeStampedModel):
+    __tablename__ = 'partner_subscriptions'
+    __table_args__ = (
+        Index('uq_active_partner_subscription', 'partner_id', unique=True, postgresql_where="status = 'active'"),
+        Index('ix_partner_subscription_expiry', 'status', 'expires_at'),
+    )
+
+    partner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('partners.id', ondelete='CASCADE'))
+    plan_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('partner_plans.id', ondelete='RESTRICT'))
+    status: Mapped[str] = mapped_column(String(16), default='active')
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    auto_renew: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class PartnerActivity(UUIDModel):
+    __tablename__ = 'partner_activities'
+    __table_args__ = (Index('ix_partner_activity_recent', 'partner_id', 'created_at'),)
+
+    partner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey('partners.id', ondelete='CASCADE'))
+    action: Mapped[str] = mapped_column(String(64))
+    description: Mapped[str] = mapped_column(String(255), default='')
+    entity_type: Mapped[str] = mapped_column(String(32), default='profile')
+    entity_id: Mapped[str] = mapped_column(String(64), default='')
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

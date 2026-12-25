@@ -20,6 +20,7 @@ class ReligionIn(BaseModel):
     community: str = ''
     sub_community: str = ''
     gothram: str = ''
+    raasi: str = ''
     star: str = ''
     manglik_status: str = ''
 

@@ -40,10 +40,19 @@ PROFILE_FIELDS = {
     'visibility',
     'photos_private',
     'show_income',
+    # Partner-managed profile fields (ignored by the member-facing ProfileWrite schema).
+    'contact_number',
+    'whatsapp_number',
+    'hide_contact',
+    'family_location',
+    'horoscope_notes',
 }
 SECTIONS = {
     'location': (ProfileLocation, {'country', 'state', 'city'}),
-    'religion': (ProfileReligion, {'religion', 'community', 'sub_community', 'gothram', 'star', 'manglik_status'}),
+    'religion': (
+        ProfileReligion,
+        {'religion', 'community', 'sub_community', 'gothram', 'raasi', 'star', 'manglik_status'},
+    ),
     'education': (EducationDetail, {'highest_education', 'field_of_study', 'institution'}),
     'occupation': (CareerDetail, {'occupation', 'employer', 'employment_type', 'annual_income_min', 'annual_income_max', 'currency'}),
     'family': (FamilyDetail, {'family_type', 'family_status', 'father_occupation', 'mother_occupation', 'brothers', 'sisters'}),
@@ -83,6 +92,10 @@ async def invalidate_profile(profile: Profile) -> None:
     await cache.delete(f'profile:{profile.id}')
     await cache.bump_namespace(f'discovery:{profile.user_id}')
     await cache.bump_namespace(f'matches:{profile.user_id}')
+    if profile.owner_type == 'partner':
+        # Partner-managed profiles surface in every member's discovery/recommendations feed.
+        await cache.bump_namespace('discovery:global')
+        await cache.bump_namespace('matches:global')
 
 
 class ProfileService:
@@ -196,7 +209,9 @@ class ProfileService:
                 profile.religion and profile.religion.religion,
             ]
         )
-        if profile.status != 'suspended':
+        # Partner-managed profiles only go live through the explicit publish action; saving a
+        # draft must never flip their status behind the partner's back.
+        if profile.status != 'suspended' and profile.owner_type != 'partner':
             profile.status = 'active' if required_complete else 'draft'
         await db.flush()
 
@@ -215,8 +230,16 @@ class ProfileService:
 async def can_view_profile(db: AsyncSession, viewer_id, profile: Profile) -> bool:
     if profile.user_id == viewer_id:
         return True
+    # Locked partner profiles are hidden from public discovery, block new interests and hide
+    # contact details until the partner unlocks them again.
     if not profile.is_discoverable:
         return False
+    if profile.owner_type == 'partner':
+        from app.infrastructure.database.models import Partner
+
+        partner = await db.get(Partner, profile.partner_id) if profile.partner_id else None
+        if not partner or not partner.is_active:
+            return False
     result = await db.execute(
         select(Block).where(
             Block.blocker_id.in_([viewer_id, profile.user_id]),

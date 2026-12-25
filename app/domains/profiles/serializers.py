@@ -1,0 +1,96 @@
+"""Serializers for the owning account's view of a profile."""
+
+from app.domains.matching.service import photo_urls
+
+
+def own_payload(profile) -> dict:
+    return {
+        'id': str(profile.id),
+        'status': profile.status,
+        'completion_percentage': profile.completion_percentage,
+        'full_name': profile.full_name,
+        'profile_for': profile.profile_for,
+        'gender': profile.gender,
+        'date_of_birth': profile.date_of_birth.isoformat() if profile.date_of_birth else None,
+        'age': profile.age,
+        'height_cm': profile.height_cm,
+        'marital_status': profile.marital_status,
+        'mother_tongue': profile.mother_tongue,
+        'about': profile.about,
+        'visibility': profile.visibility,
+        'photos_private': profile.photos_private,
+        'show_income': profile.show_income,
+        'owner_type': profile.owner_type,
+        'partner_id': str(profile.partner_id) if profile.partner_id else None,
+        'is_locked': profile.is_locked,
+        'contact_number': profile.contact_number,
+        'whatsapp_number': profile.whatsapp_number,
+        'hide_contact': profile.hide_contact,
+        'family_location': profile.family_location,
+        'horoscope_notes': profile.horoscope_notes,
+        'location': profile.location and {
+            'country': profile.location.country,
+            'state': profile.location.state,
+            'city': profile.location.city,
+        },
+        'religion': profile.religion and {
+            'religion': profile.religion.religion,
+            'community': profile.religion.community,
+            'sub_community': profile.religion.sub_community,
+            'gothram': profile.religion.gothram,
+            'raasi': profile.religion.raasi,
+            'star': profile.religion.star,
+            'manglik_status': profile.religion.manglik_status,
+        },
+        'education': profile.education and {
+            'highest_education': profile.education.highest_education,
+            'field_of_study': profile.education.field_of_study,
+            'institution': profile.education.institution,
+        },
+        'occupation': profile.career and {
+            'occupation': profile.career.occupation,
+            'employer': profile.career.employer,
+            'employment_type': profile.career.employment_type,
+            'annual_income_min': profile.career.annual_income_min,
+            'annual_income_max': profile.career.annual_income_max,
+            'currency': profile.career.currency,
+        },
+        'family': profile.family and {
+            'family_type': profile.family.family_type,
+            'family_status': profile.family.family_status,
+            'father_occupation': profile.family.father_occupation,
+            'mother_occupation': profile.family.mother_occupation,
+            'brothers': profile.family.brothers,
+            'sisters': profile.family.sisters,
+        },
+        'lifestyle': profile.lifestyle and {
+            'diet': profile.lifestyle.diet,
+            'smoking': profile.lifestyle.smoking,
+            'drinking': profile.lifestyle.drinking,
+            'exercise': profile.lifestyle.exercise,
+        },
+        'preferences': profile.preferences and {
+            key: getattr(profile.preferences, key)
+            for key in (
+                'min_age',
+                'max_age',
+                'min_height_cm',
+                'max_height_cm',
+                'min_income',
+                'max_income',
+                'religions',
+                'communities',
+                'mother_tongues',
+                'educations',
+                'occupations',
+                'marital_statuses',
+                'states',
+                'cities',
+            )
+        },
+        'photos': [photo_urls(photo) for photo in profile.photos],
+        'verification_status': profile.verification_status,
+        'verified': profile.verification_status == 'verified',
+        'created_at': profile.created_at.isoformat(),
+        'updated_at': profile.updated_at.isoformat(),
+    }

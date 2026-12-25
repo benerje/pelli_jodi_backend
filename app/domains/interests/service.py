@@ -39,6 +39,10 @@ class InterestService:
     async def send(db: AsyncSession, sender_id, profile, message: str = '') -> Interest:
         if profile.user_id == sender_id or not await can_view_profile(db, sender_id, profile):
             raise DomainError('profile_not_found', 'Profile not found.', 404)
+        if profile.owner_type == 'partner' and profile.partner_id:
+            from app.domains.partners.subscriptions import assert_contact_request_allowed
+
+            await assert_contact_request_allowed(db, profile.partner_id)
         interest = (
             await db.execute(select(Interest).where(Interest.sender_id == sender_id, Interest.receiver_id == profile.user_id))
         ).scalar_one_or_none()

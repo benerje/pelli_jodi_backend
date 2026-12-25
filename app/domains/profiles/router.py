@@ -11,6 +11,7 @@ from app.infrastructure.database.session import get_db
 from app.shared.responses import ok
 
 from .schemas import ProfileWrite
+from .serializers import own_payload
 from .service import (
     ProfileService,
     can_view_private_photos,
@@ -21,90 +22,6 @@ from .service import (
 from .verification_service import VerificationService
 
 router = APIRouter(prefix='/profiles', tags=['profiles'])
-
-
-def own_payload(profile) -> dict:
-    return {
-        'id': str(profile.id),
-        'status': profile.status,
-        'completion_percentage': profile.completion_percentage,
-        'full_name': profile.full_name,
-        'profile_for': profile.profile_for,
-        'gender': profile.gender,
-        'date_of_birth': profile.date_of_birth.isoformat() if profile.date_of_birth else None,
-        'age': profile.age,
-        'height_cm': profile.height_cm,
-        'marital_status': profile.marital_status,
-        'mother_tongue': profile.mother_tongue,
-        'about': profile.about,
-        'visibility': profile.visibility,
-        'photos_private': profile.photos_private,
-        'show_income': profile.show_income,
-        'location': profile.location and {
-            'country': profile.location.country,
-            'state': profile.location.state,
-            'city': profile.location.city,
-        },
-        'religion': profile.religion and {
-            'religion': profile.religion.religion,
-            'community': profile.religion.community,
-            'sub_community': profile.religion.sub_community,
-            'gothram': profile.religion.gothram,
-            'star': profile.religion.star,
-            'manglik_status': profile.religion.manglik_status,
-        },
-        'education': profile.education and {
-            'highest_education': profile.education.highest_education,
-            'field_of_study': profile.education.field_of_study,
-            'institution': profile.education.institution,
-        },
-        'occupation': profile.career and {
-            'occupation': profile.career.occupation,
-            'employer': profile.career.employer,
-            'employment_type': profile.career.employment_type,
-            'annual_income_min': profile.career.annual_income_min,
-            'annual_income_max': profile.career.annual_income_max,
-            'currency': profile.career.currency,
-        },
-        'family': profile.family and {
-            'family_type': profile.family.family_type,
-            'family_status': profile.family.family_status,
-            'father_occupation': profile.family.father_occupation,
-            'mother_occupation': profile.family.mother_occupation,
-            'brothers': profile.family.brothers,
-            'sisters': profile.family.sisters,
-        },
-        'lifestyle': profile.lifestyle and {
-            'diet': profile.lifestyle.diet,
-            'smoking': profile.lifestyle.smoking,
-            'drinking': profile.lifestyle.drinking,
-            'exercise': profile.lifestyle.exercise,
-        },
-        'preferences': profile.preferences and {
-            key: getattr(profile.preferences, key)
-            for key in (
-                'min_age',
-                'max_age',
-                'min_height_cm',
-                'max_height_cm',
-                'min_income',
-                'max_income',
-                'religions',
-                'communities',
-                'mother_tongues',
-                'educations',
-                'occupations',
-                'marital_statuses',
-                'states',
-                'cities',
-            )
-        },
-        'photos': [photo_urls(photo) for photo in profile.photos],
-        'verification_status': profile.verification_status,
-        'verified': profile.verification_status == 'verified',
-        'created_at': profile.created_at.isoformat(),
-        'updated_at': profile.updated_at.isoformat(),
-    }
 
 
 @router.post('/', status_code=201)
@@ -215,6 +132,43 @@ async def public_profile(profile_id: UUID, user: User = Depends(get_current_user
             ),
         }
     )
+    if profile.owner_type == 'partner':
+        contact_visible = not profile.hide_contact and not profile.is_locked
+        serialized['contact_hidden'] = not contact_visible
+        serialized['contact'] = (
+            {
+                'contact_number': profile.contact_number,
+                'whatsapp_number': profile.whatsapp_number or profile.contact_number,
+            }
+            if contact_visible and (profile.contact_number or profile.whatsapp_number)
+            else None
+        )
+        serialized['profile_for'] = profile.profile_for
+        serialized['horoscope_notes'] = profile.horoscope_notes
+        serialized['family_location'] = profile.family_location
+        serialized['religion_detail'] = (
+            {
+                'religion': profile.religion.religion,
+                'community': profile.religion.community,
+                'sub_community': profile.religion.sub_community,
+                'gothram': profile.religion.gothram,
+                'raasi': profile.religion.raasi,
+                'star': profile.religion.star,
+                'manglik_status': profile.religion.manglik_status,
+            }
+            if profile.religion
+            else None
+        )
+        serialized['family'] = (
+            {
+                'family_type': profile.family.family_type,
+                'family_status': profile.family.family_status,
+                'brothers': profile.family.brothers,
+                'sisters': profile.family.sisters,
+            }
+            if profile.family
+            else None
+        )
     if profile.user_id != user.id:
         await ProfileViewService.record(db, user.id, profile)
     return ok(serialized)

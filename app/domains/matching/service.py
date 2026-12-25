@@ -4,6 +4,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.domains.partners.common import partner_logo_url
 from app.domains.profiles.service import PROFILE_RELATIONS
 from app.infrastructure.cache.redis import cache, filter_hash
 from app.infrastructure.database.models import (
@@ -13,6 +14,7 @@ from app.infrastructure.database.models import (
     Favorite,
     Interest,
     MatchRecommendation,
+    Partner,
     Profile,
     ProfileLocation,
     ProfileReligion,
@@ -92,6 +94,13 @@ def base_candidates(viewer_id):
             Profile.status == 'active',
             Profile.visibility == 'public',
             Profile.is_deleted.is_(False),
+            # Locked profiles stay out of discovery until unlocked by their owner.
+            Profile.is_locked.is_(False),
+            # Partner-managed profiles belong to an active partner business.
+            or_(
+                Profile.owner_type != 'partner',
+                Profile.partner_id.in_(select(Partner.id).where(Partner.is_active.is_(True))),
+            ),
             User.is_active.is_(True),
             Profile.user_id != viewer_id,
             Profile.user_id.not_in(blocked),
@@ -198,10 +207,18 @@ async def serialize_profiles(db: AsyncSession, viewer_id, profiles: list[Profile
         ).scalars()
     )
     interests = await interest_map(db, viewer_id, profiles)
+    partner_ids = {profile.partner_id for profile in profiles if profile.partner_id}
+    partners_by_id = {}
+    if partner_ids:
+        partner_rows = await db.execute(select(Partner).where(Partner.id.in_(partner_ids)))
+        partners_by_id = {partner.id: partner for partner in partner_rows.scalars()}
     output = []
     for profile in profiles:
         photos = [photo for photo in profile.photos if photo.moderation_status == 'approved' and not photo.is_private]
         primary = next((photo for photo in photos if photo.is_primary), photos[0] if photos else None)
+        business = (
+            partners_by_id.get(profile.partner_id) if profile.owner_type == 'partner' and profile.partner_id else None
+        )
         output.append(
             {
                 'id': str(profile.id),
@@ -222,6 +239,17 @@ async def serialize_profiles(db: AsyncSession, viewer_id, profiles: list[Profile
                 'is_shortlisted': profile.id in shortlist_ids,
                 'interest_status': interests.get(profile.user_id),
                 'verified': profile.verification_status == 'verified',
+                'is_partner_profile': profile.owner_type == 'partner',
+                'business': (
+                    {
+                        'id': str(business.id),
+                        'business_name': business.business_name,
+                        'logo_url': partner_logo_url(business),
+                        'verified': business.verification_status == 'verified',
+                    }
+                    if business
+                    else None
+                ),
             }
         )
     return output
@@ -244,9 +272,10 @@ class DiscoveryService:
     async def discover(db: AsyncSession, viewer: User, raw_params: dict) -> dict:
         params = normalize_params(raw_params)
         namespace = f'discovery:{viewer.id}'
+        # The global namespace version lets partner profile changes flush every member's feed cache.
         key = (
             f'discovery:{viewer.id}:{filter_hash(params)}:v{await cache.namespace_version(namespace)}:'
-            f'p{params["page"]}:s{params["page_size"]}'
+            f'g{await cache.namespace_version("discovery:global")}:p{params["page"]}:s{params["page_size"]}'
         )
         return await cache.get_or_set_json(
             key,
@@ -351,7 +380,10 @@ class MatchService:
     @staticmethod
     async def recommended(db: AsyncSession, viewer: User) -> dict:
         namespace = f'matches:{viewer.id}'
-        key = f'matches:{viewer.id}:v{await cache.namespace_version(namespace)}'
+        key = (
+            f'matches:{viewer.id}:v{await cache.namespace_version(namespace)}:'
+            f'g{await cache.namespace_version("matches:global")}'
+        )
         return await cache.get_or_set_json(key, lambda: MatchService._compute(db, viewer.id), 600)
 
     @staticmethod
