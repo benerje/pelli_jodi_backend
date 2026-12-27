@@ -2,13 +2,13 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.dependencies import get_current_partner
-from app.domains.partners import business_service, dashboard_service, profile_service
+from app.domains.partners import business_service, dashboard_service, ocr_service, profile_service
 from app.domains.partners.audit import client_ip
 from app.domains.partners.auth_service import PartnerAuthService, serialize_partner
 from app.domains.partners.schemas import (
@@ -171,6 +171,29 @@ async def create_profile(
     data = payload.model_dump(exclude_unset=True, exclude_none=True)
     profile = await profile_service.create_partner_profile(db, partner, data, client_ip(request))
     return ok(await profile_service.partner_profile_payload(db, partner, profile))
+
+
+@portal_router.post('/profiles/import-biodata/')
+async def import_biodata(
+    partner: Partner = Depends(get_current_partner),
+    image: UploadFile | None = File(default=None),
+    text: str = Form(default=''),
+):
+    extracted_text = (text or '').strip()
+    if image is not None:
+        content = await image.read()
+        if content:
+            ocr_text = ocr_service.extract_text_from_image(content, image.content_type)
+            extracted_text = '\n'.join(part for part in [extracted_text, ocr_text] if part).strip()
+    if not extracted_text:
+        return ok({'extracted_text': '', 'fields': {}, 'message': 'Upload a biodata photo or paste biodata text to extract details.'})
+
+    fields = ocr_service.parse_biodata_text(extracted_text)
+    return ok({
+        'extracted_text': extracted_text,
+        'fields': fields,
+        'message': 'Details extracted. Review and edit before saving.' if fields else 'Text extracted, but no known fields were detected. You can still copy details manually.',
+    })
 
 
 @portal_router.get('/profiles/{profile_id}/')
