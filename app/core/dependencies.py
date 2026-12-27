@@ -41,8 +41,14 @@ async def get_current_user(
 
 
 async def require_staff(user: User = Depends(get_current_user)) -> User:
-    if not user.is_staff and user.role != 'admin':
+    if not user.is_staff and user.role not in {'admin', 'super_admin'}:
         raise PermissionDeniedError('Administrator access is required.')
+    return user
+
+
+async def require_super_admin(user: User = Depends(get_current_user)) -> User:
+    if user.role != 'super_admin':
+        raise PermissionDeniedError('Super admin access is required.')
     return user
 
 

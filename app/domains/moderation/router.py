@@ -1,14 +1,16 @@
 from uuid import UUID
 
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.dependencies import get_current_user, require_staff
+from app.core.dependencies import get_current_user, require_staff, require_super_admin
 from app.core.exceptions import DomainError
 from app.domains.profiles.verification_service import VerificationService
-from app.infrastructure.database.models import Block, Profile, Report, User
+from app.infrastructure.database.models import AuditLog, Block, ModerationAction, Profile, Report, User
 from app.infrastructure.database.session import get_db
 from app.shared.responses import ok
 
@@ -118,6 +120,41 @@ async def restore_profile(profile_id: UUID, payload: ModerateProfile, user: User
         raise DomainError('profile_not_found', 'Profile not found.', 404)
     await ModerationService.change_profile_status(db, user.id, profile, 'active', payload.reason)
     return ok({'profile_id': str(profile.id), 'status': profile.status})
+
+@router.post('/admin/profiles/{profile_id}/delete/')
+async def delete_profile(
+    profile_id: UUID,
+    payload: ModerateProfile,
+    user: User = Depends(require_super_admin),
+    db: AsyncSession = Depends(get_db),
+):
+    profile = await db.get(Profile, profile_id)
+    if not profile or profile.is_deleted:
+        raise DomainError('profile_not_found', 'Profile not found.', 404)
+    profile.is_deleted = True
+    profile.deleted_at = datetime.now(UTC)
+    profile.visibility = 'hidden'
+    profile.status = 'suspended'
+    db.add(
+        ModerationAction(
+            moderator_id=user.id,
+            profile_id=profile.id,
+            action='delete',
+            reason=payload.reason[:500],
+        )
+    )
+    db.add(
+        AuditLog(
+            actor_id=user.id,
+            action='profile_deleted',
+            entity_type='profile',
+            entity_id=str(profile.id),
+        )
+    )
+    await db.commit()
+    await db.refresh(profile)
+    return ok({'profile_id': str(profile.id), 'deleted': True})
+
 
 
 @router.get('/admin/verifications/')

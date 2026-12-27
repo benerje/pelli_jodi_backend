@@ -180,13 +180,16 @@ async def import_biodata(
     text: str = Form(default=''),
 ):
     extracted_text = (text or '').strip()
+    image_name = (image.filename or '') if image is not None else ''
     if image is not None:
         content = await image.read()
         if content:
             ocr_text = ocr_service.extract_text_from_image(content, image.content_type)
             extracted_text = '\n'.join(part for part in [extracted_text, ocr_text] if part).strip()
+        elif not extracted_text:
+            return ok({'extracted_text': '', 'fields': {}, 'message': f'The selected image could not be read{f" ({image_name})" if image_name else ""}. Please try another photo or paste the text.'})
     if not extracted_text:
-        return ok({'extracted_text': '', 'fields': {}, 'message': 'Upload a biodata photo or paste biodata text to extract details.'})
+        return ok({'extracted_text': '', 'fields': {}, 'message': 'No text was detected. Try a clearer photo, or paste the biodata text and click Extract.'})
 
     fields = ocr_service.parse_biodata_text(extracted_text)
     return ok({
