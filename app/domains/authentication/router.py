@@ -91,7 +91,7 @@ async def me(user: User = Depends(get_current_user)):
     profile = user.profile
     return ok(
         {
-            'user': {'id': str(user.id), 'mobile_number': user.mobile_number, 'email': user.email},
+            'user': {'id': str(user.id), 'mobile_number': user.mobile_number, 'email': user.email, 'role': user.role, 'is_staff': user.is_staff},
             'profile': (
                 {
                     'id': str(profile.id),

@@ -203,10 +203,10 @@ class ProfileService:
                 profile.gender,
                 profile.date_of_birth,
                 profile.marital_status,
-                profile.mother_tongue,
                 profile.age is not None and profile.age >= 18,
                 profile.location and profile.location.state and profile.location.city,
-                profile.religion and profile.religion.religion,
+                profile.religion and profile.religion.community,
+                profile.education and profile.education.highest_education,
             ]
         )
         # Partner-managed profiles only go live through the explicit publish action; saving a

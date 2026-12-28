@@ -26,6 +26,10 @@ class InterestAction(BaseModel):
     action: str = Field(pattern='^(accept|decline|withdraw)$')
 
 
+class InterestWithdraw(BaseModel):
+    profile_id: UUID
+
+
 @router.post('/', status_code=201)
 async def send_interest(payload: InterestCreate, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
     profile = await db.get(Profile, payload.profile_id)
@@ -48,6 +52,26 @@ async def received(
     query = query.order_by(Interest.created_at.desc())
     result = await interest_page(db, user.id, query, {'page': page.page, 'page_size': page.page_size})
     return ok(result['data'], result['meta'])
+
+
+@router.post('/withdraw/')
+async def withdraw_by_profile(payload: InterestWithdraw, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
+    profile = await db.get(Profile, payload.profile_id)
+    if not profile or profile.is_deleted:
+        raise DomainError('profile_not_found', 'Profile not found.', 404)
+    interest = (
+        await db.execute(
+            select(Interest).where(
+                Interest.sender_id == user.id,
+                Interest.receiver_id == profile.user_id,
+                Interest.status == 'pending',
+            ).order_by(Interest.created_at.desc())
+        )
+    ).scalars().first()
+    if not interest:
+        raise DomainError('interest_not_found', 'No pending interest found for this profile.', 404)
+    interest, _ = await InterestService.respond(db, user.id, interest.id, 'withdraw')
+    return ok({'id': str(interest.id), 'status': interest.status})
 
 
 @router.get('/sent/')

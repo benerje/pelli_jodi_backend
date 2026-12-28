@@ -116,7 +116,7 @@ class AuthService:
             'token_type': 'Bearer',
             'expires_in': settings.access_token_minutes * 60,
             'is_new_user': is_new_user,
-            'user': {'id': str(user.id), 'mobile_number': user.mobile_number, 'email': user.email},
+            'user': {'id': str(user.id), 'mobile_number': user.mobile_number, 'email': user.email, 'role': user.role, 'is_staff': user.is_staff},
             'session_id': str(session.id),
             'profile': (
                 {
