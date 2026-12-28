@@ -3,12 +3,12 @@
 from uuid import UUID, uuid4
 
 from fastapi import UploadFile
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from app.core.exceptions import DomainError, NotFoundError
-from app.domains.matching.service import photo_urls, serialize_profiles
+from app.domains.matching.service import photo_urls, serialize_profiles, years_ago
 from app.domains.media.service import PhotoService
 from app.domains.partners.audit import add_activity, add_audit
 from app.domains.partners.common import partner_logo_url
@@ -26,10 +26,14 @@ from app.domains.profiles.service import (
     profile_query,
 )
 from app.infrastructure.database.models import (
+    CareerDetail,
+    EducationDetail,
     Interest,
     Partner,
     PartnerPreference,
     Profile,
+    ProfileLocation,
+    ProfileReligion,
     ProfileView,
     User,
     utcnow,
@@ -146,6 +150,8 @@ def partner_profile_card(profile: Profile, stats: dict | None = None) -> dict:
         'mother_tongue': profile.mother_tongue,
         'city': profile.location.city if profile.location else '',
         'state': profile.location.state if profile.location else '',
+        'religion': profile.religion.religion if profile.religion else '',
+        'community': profile.religion.community if profile.religion else '',
         'highest_education': profile.education.highest_education if profile.education else '',
         'occupation': profile.career.occupation if profile.career else '',
         'primary_photo': photo_urls(photo) if photo else None,
@@ -201,24 +207,115 @@ async def list_partner_profiles(db: AsyncSession, partner: Partner, raw_params: 
         query = query.where(Profile.is_locked.is_(True))
     elif locked in ('false', '0'):
         query = query.where(Profile.is_locked.is_(False))
+    hide_contact = (raw_params.get('hide_contact') or '').strip().lower()
+    if hide_contact in ('true', '1'):
+        query = query.where(Profile.hide_contact.is_(True))
+    elif hide_contact in ('false', '0'):
+        query = query.where(Profile.hide_contact.is_(False))
+    visibility = (raw_params.get('visibility') or '').strip().lower()
+    if visibility in ('public', 'hidden'):
+        query = query.where(Profile.visibility == visibility)
+    has_photo = (raw_params.get('has_photo') or '').strip().lower()
+    if has_photo in ('true', '1'):
+        query = query.where(Profile.photos.any())
+    elif has_photo in ('false', '0'):
+        query = query.where(~Profile.photos.any())
+    verified = (raw_params.get('verified') or '').strip().lower()
+    if verified in ('true', '1'):
+        query = query.where(Profile.verification_status == 'verified')
+    elif verified in ('false', '0'):
+        query = query.where(Profile.verification_status != 'verified')
+    gender = (raw_params.get('gender') or '').strip().lower()
+    if gender in ('male', 'female'):
+        query = query.where(Profile.gender == gender)
+    marital_status = (raw_params.get('marital_status') or '').strip().lower()
+    if marital_status in ('never_married', 'divorced', 'widowed', 'awaiting_divorce'):
+        query = query.where(Profile.marital_status == marital_status)
+
+    def _int_param(name: str) -> int | None:
+        raw = (raw_params.get(name) or '').strip()
+        if not raw:
+            return None
+        try:
+            return int(raw)
+        except (TypeError, ValueError):
+            return None
+
+    min_age = _int_param('min_age')
+    if min_age is not None and min_age > 0:
+        query = query.where(Profile.date_of_birth <= years_ago(min_age))
+    max_age = _int_param('max_age')
+    if max_age is not None and max_age > 0:
+        query = query.where(Profile.date_of_birth > years_ago(max_age + 1))
+    min_height = _int_param('min_height_cm')
+    if min_height is not None and min_height > 0:
+        query = query.where(Profile.height_cm >= min_height)
+    max_height = _int_param('max_height_cm')
+    if max_height is not None and max_height > 0:
+        query = query.where(Profile.height_cm <= max_height)
+
+    religion = (raw_params.get('religion') or '').strip()
+    if religion:
+        query = query.where(Profile.religion.has(ProfileReligion.religion.ilike(religion)))
+    community = (raw_params.get('community') or '').strip()
+    if community:
+        query = query.where(Profile.religion.has(ProfileReligion.community.ilike(f'%{community}%')))
+    mother_tongue = (raw_params.get('mother_tongue') or '').strip()
+    if mother_tongue:
+        query = query.where(Profile.mother_tongue.ilike(mother_tongue))
+    education = (raw_params.get('education') or '').strip()
+    if education:
+        query = query.where(Profile.education.has(EducationDetail.highest_education.ilike(f'%{education}%')))
+    occupation = (raw_params.get('occupation') or '').strip()
+    if occupation:
+        query = query.where(Profile.career.has(CareerDetail.occupation.ilike(f'%{occupation}%')))
+    state = (raw_params.get('state') or '').strip()
+    if state:
+        query = query.where(Profile.location.has(ProfileLocation.state.ilike(f'%{state}%')))
+    city = (raw_params.get('city') or '').strip()
+    if city:
+        query = query.where(Profile.location.has(ProfileLocation.city.ilike(f'%{city}%')))
+
     text = (raw_params.get('query') or '').strip()
     if text:
-        query = query.where(Profile.full_name.ilike(f'%{text}%'))
+        pattern = f'%{text}%'
+        query = query.where(
+            or_(
+                Profile.full_name.ilike(pattern),
+                Profile.location.has(ProfileLocation.city.ilike(pattern)),
+                Profile.location.has(ProfileLocation.state.ilike(pattern)),
+                Profile.religion.has(ProfileReligion.community.ilike(pattern)),
+                Profile.career.has(CareerDetail.occupation.ilike(pattern)),
+                Profile.education.has(EducationDetail.highest_education.ilike(pattern)),
+            )
+        )
+
     sort = (raw_params.get('sort') or 'recent').strip().lower()
     if sort == 'name':
         query = query.order_by(Profile.full_name.asc(), Profile.created_at.desc())
     elif sort == 'oldest':
         query = query.order_by(Profile.created_at.asc())
+    elif sort == 'age_asc':
+        query = query.order_by(Profile.date_of_birth.desc().nullslast(), Profile.created_at.desc())
+    elif sort == 'age_desc':
+        query = query.order_by(Profile.date_of_birth.asc().nullslast(), Profile.created_at.desc())
     else:
         query = query.order_by(Profile.updated_at.desc(), Profile.created_at.desc())
 
     total = await db.scalar(select(func.count()).select_from(query.subquery()))
-    rows = await db.execute(query.offset((page - 1) * page_size).limit(page_size))
-    profiles = list(rows.scalars().unique())
+    return_all = (raw_params.get('all') or '').strip().lower() in ('true', '1')
+    if return_all:
+        rows = await db.execute(query)
+        profiles = list(rows.scalars().unique())
+        meta = page_meta(1, max(1, len(profiles)), int(total or 0))
+    else:
+        rows = await db.execute(query.offset((page - 1) * page_size).limit(page_size))
+        profiles = list(rows.scalars().unique())
+        meta = page_meta(page, page_size, int(total or 0))
     stats = await _profile_stats(db, profiles)
     return {
         'data': [partner_profile_card(profile, stats.get(profile.id)) for profile in profiles],
-        'meta': page_meta(page, page_size, int(total or 0)),
+        'meta': meta,
     }
 
 
