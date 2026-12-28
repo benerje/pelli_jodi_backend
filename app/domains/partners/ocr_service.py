@@ -67,20 +67,29 @@ async def parse_biodata_with_groq(text: str) -> dict[str, Any]:
     if not settings.groq_api_key:
         return {}
     prompt = (
-        "Extract matrimony biodata from the noisy OCR text below.\n"
-        "Return ONLY a JSON object (no markdown) with these keys when available:\n"
-        "full_name, gender (male|female), date_of_birth (YYYY-MM-DD), age (number), height_cm (number), "
+        "You extract matrimony biodata from noisy OCR text. "
+        "Return ONLY a valid JSON object (no markdown, no explanation).\n"
+        "Keys (include when present): "
+        "full_name, gender (male|female), date_of_birth (YYYY-MM-DD), height_cm (integer cm; convert 5'9\" etc), "
         "marital_status (never_married|divorced|widowed|awaiting_divorce), religion, community, sub_community, "
         "gothram, raasi, star, manglik_status (yes|no|anshik|dont_know), mother_tongue, "
-        "highest_education, occupation, employer, annual_income_min (number yearly INR), annual_income_max (number yearly INR), "
-        "city, state, country, father_occupation, mother_occupation, brothers (number), sisters (number), contact_number, about.\n"
-        "Use null/omit unknown values. Do not guess.\n\nOCR TEXT:\n" + text[:12000]
+        "highest_education, occupation, employer, annual_income_min (yearly INR number), annual_income_max (yearly INR number), "
+        "city, state, country, family_location, father_occupation, mother_occupation, brothers (integer), sisters (integer), "
+        "contact_number, about.\n"
+        "Rules: use null or omit unknown values. Do not guess gender. Normalize dates to YYYY-MM-DD. "
+        "For 'Un Married'/single use never_married. Map Rashi->raasi and Nakshatra->star. "
+        "If address is present, extract city/state/family_location when clear (e.g. Visakhapatnam => state Andhra Pradesh). "
+        "Extract father_occupation and mother_occupation when present. "
+        "Keep occupation/education concise but complete.\n\nOCR TEXT:\n" + text[:12000]
     )
     payload = {
         'model': settings.groq_model,
-        'messages': [{'role': 'user', 'content': prompt}],
-        'temperature': 0.1,
-        'max_completion_tokens': 1024,
+        'messages': [
+            {'role': 'system', 'content': 'You convert noisy matrimony biodata OCR text into structured JSON. Output JSON only.'},
+            {'role': 'user', 'content': prompt},
+        ],
+        'temperature': 0,
+        'max_completion_tokens': 1200,
         'top_p': 1,
         'stream': False,
     }
@@ -89,7 +98,7 @@ async def parse_biodata_with_groq(text: str) -> dict[str, Any]:
         'Authorization': f'Bearer {settings.groq_api_key}',
     }
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        async with httpx.AsyncClient(timeout=45.0) as client:
             res = await client.post(settings.groq_api_url, json=payload, headers=headers)
         if res.status_code >= 400:
             return {}
@@ -674,14 +683,17 @@ async def parse_biodata_text_async(text: str) -> dict[str, Any]:
     except Exception:
         llm_fields = {}
 
-    merged = dict(deterministic)
-    # LLM wins for noisy OCR when it returns a valid normalized value; deterministic fills gaps.
-    for k, v in llm_fields.items():
-        if v is None:
-            continue
-        if isinstance(v, str) and not v.strip():
-            continue
-        merged[k] = v
+    # Prefer LLM (structured directly from noisy text). Use deterministic only to fill missing fields.
+    merged = dict(llm_fields) if llm_fields else dict(deterministic)
+    for k, v in deterministic.items():
+        if k not in merged or merged[k] in (None, '', []):
+            merged[k] = v
+        # avoid obviously bad deterministic occupation captured from next label
+        if k == 'occupation' and isinstance(merged.get(k), str) and merged[k].strip().lower() in {"mother's name", "father's name", 'mother name', 'father name', 'sisters', 'brothers'}:
+            if isinstance(v, str) and v.strip().lower() not in {"mother's name", "father's name", 'mother name', 'father name', 'sisters', 'brothers'}:
+                merged[k] = v
+            else:
+                merged.pop(k, None)
 
     if 'date_of_birth' in merged and 'age_hint' in merged:
         merged.pop('age_hint', None)
