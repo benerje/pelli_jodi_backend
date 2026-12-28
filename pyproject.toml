@@ -23,8 +23,6 @@ dependencies = [
   "Pillow>=12,<13",
   "pgvector>=0.4.2,<1",
   "prometheus-client>=0.24,<1",
-  "python-json-logger>=4.0,<5",
-  "email-validator>=2.3,<3",
   "python-dateutil>=2.9",
   "packaging>=24",
 ]
