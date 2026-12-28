@@ -1,108 +1,108 @@
-"""Biodata OCR/import helpers.
+"""Biodata import helpers.
 
-Uses PaddleOCR (open source) when available to extract text from uploaded biodata
-images/screenshots. The extracted text is then heuristically mapped to partner
-profile form fields. The parser is intentionally deterministic and safe: it only
-returns fields it can confidently recognize.
+Image-to-text OCR is intentionally not done on the backend (Cloudflare Worker runtime
+cannot run native OCR libs). The frontend extracts text (lightweight browser OCR) and
+sends it here; we only parse/match fields deterministically.
 """
 
 from __future__ import annotations
 
-import io
+import json
 import re
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from fastapi import HTTPException
+import httpx
+
+from app.core.config import get_settings
 
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
-ALLOWED_IMAGE_TYPES = {
-    'image/jpeg': 'jpg',
-    'image/jpg': 'jpg',
-    'image/png': 'png',
-    'image/webp': 'webp',
-    'image/bmp': 'bmp',
-    'image/tiff': 'tiff',
-}
 
-# ---------------------------------------------------------------------------
-# OCR
-
-_PADDLE_OCR = None
-
-
-def _get_paddle_ocr():
-    global _PADDLE_OCR
-    if _PADDLE_OCR is not None:
-        return _PADDLE_OCR
+def _extract_json_object(text: str) -> dict[str, Any] | None:
+    text = (text or '').strip()
+    if not text:
+        return None
     try:
-        from paddleocr import PaddleOCR  # type: ignore
-    except Exception as exc:  # pragma: no cover - optional dependency
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                'Photo text extraction is unavailable because PaddleOCR is not installed on the server. '
-                'You can still paste the biodata text and use Extract details.'
-            ),
-        ) from exc
-    # English covers most Indian biodata text; PaddleOCR downloads models on first use.
-    _PADDLE_OCR = PaddleOCR(use_angle_cls=True, lang='en', show_log=False)
-    return _PADDLE_OCR
+        obj = json.loads(text)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        pass
+    m = re.search(r'```(?:json)?\s*(\{.*?\})\s*```', text, flags=re.S | re.I)
+    if m:
+        try:
+            obj = json.loads(m.group(1))
+            return obj if isinstance(obj, dict) else None
+        except Exception:
+            pass
+    m = re.search(r'(\{.*\})', text, flags=re.S)
+    if m:
+        try:
+            obj = json.loads(m.group(1))
+            return obj if isinstance(obj, dict) else None
+        except Exception:
+            return None
+    return None
 
 
-def extract_text_from_image(content: bytes, content_type: str | None = None) -> str:
-    if not content:
-        raise HTTPException(status_code=400, detail='Upload a biodata image to extract text from.')
-    if len(content) > MAX_IMAGE_BYTES:
-        raise HTTPException(status_code=413, detail='Image is too large. Use an image up to 8 MB.')
-    if content_type and content_type not in ALLOWED_IMAGE_TYPES:
-        raise HTTPException(status_code=400, detail='Unsupported image type. Upload a JPG, PNG, WebP, BMP or TIFF image.')
+def _groq_text_from_response(data: Any) -> str:
+    if isinstance(data, str):
+        return data
+    if not isinstance(data, dict):
+        return ''
+    choices = data.get('choices')
+    if isinstance(choices, list) and choices:
+        c0 = choices[0] if isinstance(choices[0], dict) else {}
+        msg = c0.get('message') if isinstance(c0, dict) else None
+        if isinstance(msg, dict) and isinstance(msg.get('content'), str):
+            return msg['content'].strip()
+        # streaming-style fallback
+        delta = c0.get('delta') if isinstance(c0, dict) else None
+        if isinstance(delta, dict) and isinstance(delta.get('content'), str):
+            return delta['content'].strip()
+    return ''
 
+
+async def parse_biodata_with_groq(text: str) -> dict[str, Any]:
+    settings = get_settings()
+    if not settings.groq_api_key:
+        return {}
+    prompt = (
+        "Extract matrimony biodata from the noisy OCR text below.\n"
+        "Return ONLY a JSON object (no markdown) with these keys when available:\n"
+        "full_name, gender (male|female), date_of_birth (YYYY-MM-DD), age (number), height_cm (number), "
+        "marital_status (never_married|divorced|widowed|awaiting_divorce), religion, community, sub_community, "
+        "gothram, raasi, star, manglik_status (yes|no|anshik|dont_know), mother_tongue, "
+        "highest_education, occupation, employer, annual_income_min (number yearly INR), annual_income_max (number yearly INR), "
+        "city, state, country, father_occupation, mother_occupation, brothers (number), sisters (number), contact_number, about.\n"
+        "Use null/omit unknown values. Do not guess.\n\nOCR TEXT:\n" + text[:12000]
+    )
+    payload = {
+        'model': settings.groq_model,
+        'messages': [{'role': 'user', 'content': prompt}],
+        'temperature': 0.1,
+        'max_completion_tokens': 1024,
+        'top_p': 1,
+        'stream': False,
+    }
+    headers = {
+        'Content-Type': 'application/json',
+        'Authorization': f'Bearer {settings.groq_api_key}',
+    }
     try:
-        from PIL import Image  # type: ignore
-        import numpy as np  # type: ignore
-    except Exception as exc:  # pragma: no cover
-        raise HTTPException(status_code=503, detail='Image processing libraries are unavailable on the server.') from exc
-
-    try:
-        image = Image.open(io.BytesIO(content)).convert('RGB')
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail='Could not read the uploaded image.') from exc
-
-    # Keep OCR reasonably fast for mobile screenshots / biodata photos.
-    max_side = 2200
-    if max(image.size) > max_side:
-        scale = max_side / float(max(image.size))
-        image = image.resize((max(1, int(image.size[0] * scale)), max(1, int(image.size[1] * scale))))
-
-    ocr = _get_paddle_ocr()
-    result = ocr.ocr(np.array(image), cls=True)
-    lines: list[str] = []
-    for page in result or []:
-        for item in page or []:
-            try:
-                text = str(item[1][0]).strip()
-                score = float(item[1][1])
-            except Exception:
-                continue
-            if text and score >= 0.35:
-                lines.append(text)
-    # Preserve order but remove exact duplicates.
-    seen: set[str] = set()
-    ordered: list[str] = []
-    for line in lines:
-        key = line.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        ordered.append(line)
-    return '\n'.join(ordered).strip()
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            res = await client.post(settings.groq_api_url, json=payload, headers=headers)
+        if res.status_code >= 400:
+            return {}
+        data = res.json()
+    except Exception:
+        return {}
+    out_text = _groq_text_from_response(data)
+    obj = _extract_json_object(out_text)
+    return obj or {}
 
 
 # ---------------------------------------------------------------------------
 # Parsing
-
 HEIGHT_RE = re.compile(
     r"(?P<feet>[4-7])\s*(?:ft|feet|foot|'|’|\.)\s*(?P<inches>[0-9]|1[01])?(?:\s*(?P<frac>1/2|1/4|3/4))?\s*(?:in|inch|inches|\"|”)?",
     re.I,
@@ -174,8 +174,8 @@ FIELD_LABELS = {
     'highest_education': ['qualification', 'education', 'highest education', 'degree'],
     'occupation': ['occupation (business/job)', 'occupation', 'profession', 'job', 'working as', 'employed as', 'designation'],
     'employer': ['company', 'employer', 'organization', 'working at'],
-    'annual_income': ['income', 'salary', 'annual income', 'package', 'ctc'],
-    'city': ['present job / city if any', 'present job/city if any', 'presenting residing', 'present residing', 'residing at', 'city', 'native place', 'location'],
+    'annual_income': ['annual package', 'annual income', 'income', 'salary', 'package', 'ctc', 'lpa'],
+    'city': ['current city', 'present job / city if any', 'present job/city if any', 'presenting residing', 'present residing', 'present location', 'residing at', 'city', 'native place', 'location'],
     'state': ['state'],
     'country': ['country'],
     'family_type': ['family type'],
@@ -191,55 +191,75 @@ FIELD_LABELS = {
 }
 
 
+def _normalize_ocr_text(value: str) -> str:
+    text = value.replace('\u00a0', ' ')
+    # common OCR noise/separators
+    text = text.replace('©', ':').replace('¦', ':').replace('|', ':')
+    text = re.sub(r'[~=_]{2,}', ' ', text)
+    text = re.sub(r'[•·`]+', ' ', text)
+    return text
+
+
 def _clean_line(value: str) -> str:
-    return re.sub(r'\s+', ' ', value.replace('\u00a0', ' ')).strip(' :|-')
+    value = _normalize_ocr_text(value)
+    value = re.sub(r'\s+', ' ', value).strip()
+    value = re.sub(r'^[^A-Za-z0-9(+]+', '', value).strip()  # leading junk
+    value = value.strip(' :|-+=~\\/()[]{}')
+    # cut off if another label leaks in
+    value = re.split(r'\s{2,}(?=[A-Z][a-z]+\s*:)|\s+(?:Father|Mother|Brother|Sister|Contact|Phone|Present Location)\s*:', value)[0].strip()
+    return value.strip(' :|-+=~\\/()[]{}')
 
 
 def _line_value(line: str, labels: list[str]) -> str | None:
-    lower = line.lower()
-    for label in sorted(labels, key=len, reverse=True):
-        patterns = [
-            rf'^(?:and\s+)?(?:{re.escape(label)})\s*[:\-]\s*(.+)$',
-            rf'^(?:and\s+)?(?:{re.escape(label)})\s+(.+)$',
-        ]
-        for pattern in patterns:
-            match = re.match(pattern, lower, flags=re.I)
-            if match:
-                raw = line[match.start(1):].strip(' :|-')
-                return _clean_line(raw)
-    for label in sorted(labels, key=len, reverse=True):
-        idx = lower.find(label.lower() + ':')
-        if idx != -1 and idx <= 20:
-            raw = line[idx + len(label) + 1 :].strip(' :|-')
-            if raw:
-                return _clean_line(raw)
+    line = _normalize_ocr_text(line)
+    stripped = re.sub(r'^[^A-Za-z0-9]+', '', line).strip()
+    candidates = [line, stripped] if stripped != line else [line]
+    for candidate in candidates:
+        lower = candidate.lower()
+        for label in sorted(labels, key=len, reverse=True):
+            patterns = [
+                rf'^(?:and\s+)?{re.escape(label)}\s*[:\-\+=~]\s*(.+)$',
+                rf'^(?:and\s+)?{re.escape(label)}\s{{2,}}(.+)$',
+                rf'\b{re.escape(label)}\s*[:\-\+=~]\s*(.+)$',
+            ]
+            for pattern in patterns:
+                match = re.search(pattern, lower, flags=re.I)
+                if match:
+                    raw = candidate[match.start(1):match.end(1)].strip() if match.lastindex else candidate[match.start():].strip()
+                    raw = _clean_line(raw)
+                    # ignore obvious OCR-garbage values
+                    if raw and not re.fullmatch(r'[E]{2,}|[A-Z]{1,3}', raw):
+                        return raw
     return None
 
 
 def _find_labeled(text: str, key: str) -> str | None:
     labels = FIELD_LABELS.get(key, [])
-    lines = text.splitlines()
-    for i, raw_line in enumerate(lines):
-        line = _clean_line(raw_line)
-        if not line:
-            continue
+    raw_lines = text.splitlines()
+    lines = [_clean_line(line) for line in raw_lines]
+    lines = [l for l in lines if l]
+    for index, line in enumerate(lines):
         value = _line_value(line, labels)
         if value:
             return value
-        # Label present but value is on next line (e.g. "Contact phone numbers :" then next line)
-        lower = line.lower().rstrip(':').strip()
+        lower = line.lower()
         for label in labels:
-            ll = label.lower()
-            if lower == ll or lower == f'and {ll}':
-                # look ahead for next non-empty line that is not another label
-                for j in range(i + 1, min(i + 3, len(lines))):
-                    nxt = _clean_line(lines[j])
-                    if not nxt:
-                        continue
+            if lower == label or lower == f'and {label}':
+                for nxt in lines[index + 1 : index + 3]:
                     nxt_lower = nxt.lower()
-                    if any(nxt_lower.startswith(l.lower() + ' :') or nxt_lower.startswith(l.lower() + ':') or nxt_lower == l.lower() or nxt_lower == f'and {l.lower()}' for ls in FIELD_LABELS.values() for l in ls):
+                    if any(nxt_lower.startswith(l.lower()) and len(nxt_lower) <= len(l.lower()) + 3 for ls in FIELD_LABELS.values() for l in ls):
                         break
-                    return nxt
+                    candidate = _clean_line(nxt)
+                    if candidate:
+                        return candidate
+    # fallback: search for "label ... separator ... value" inside noisy lines
+    normalized = _normalize_ocr_text(text)
+    for label in sorted(labels, key=len, reverse=True):
+        m = re.search(rf'(?:^|\n)[^A-Za-z0-9]*{re.escape(label)}\s*[:\-\+=~]\s*([^\n]+)', normalized, flags=re.I)
+        if m:
+            candidate = _clean_line(m.group(1))
+            if candidate and not re.fullmatch(r'[E]{2,}|[A-Z]{1,3}', candidate):
+                return candidate
     return None
 
 
@@ -451,8 +471,122 @@ def _extract_horoscope_notes(text: str) -> str | None:
     return '; '.join(notes)[:1000] if notes else None
 
 
+def _coerce_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str):
+        m = re.search(r'-?\d+', value.replace(',', ''))
+        if m:
+            try:
+                return int(m.group())
+            except Exception:
+                return None
+    return None
+
+
+def _normalize_llm_fields(obj: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if not isinstance(obj, dict):
+        return out
+
+    def s(key: str, limit: int) -> str | None:
+        v = obj.get(key)
+        if not isinstance(v, str):
+            return None
+        v = _clean_line(v)
+        if not v or len(v) < 2:
+            return None
+        return v[:limit]
+
+    name = s('full_name', 120)
+    if name:
+        out['full_name'] = name
+
+    gender = s('gender', 10)
+    if gender:
+        g = gender.lower()
+        if g in ('male', 'female'):
+            out['gender'] = g
+
+    dob = s('date_of_birth', 20)
+    if dob:
+        m = re.match(r'^(\d{4})-(\d{2})-(\d{2})$', dob)
+        if m:
+            try:
+                dt = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3))).date()
+                if 1940 <= dt.year <= datetime.now().year:
+                    out['date_of_birth'] = dt.isoformat()
+            except Exception:
+                pass
+        else:
+            parsed = _parse_dob(dob)
+            if parsed:
+                out['date_of_birth'] = parsed
+
+    age = _coerce_int(obj.get('age'))
+    if age and 18 <= age <= 90 and 'date_of_birth' not in out:
+        out['age_hint'] = age
+
+    h = _coerce_int(obj.get('height_cm'))
+    if h and 120 <= h <= 230:
+        out['height_cm'] = h
+    else:
+        hv = obj.get('height_cm') or obj.get('height')
+        if isinstance(hv, str):
+            parsed_h = _parse_height_cm(hv)
+            if parsed_h:
+                out['height_cm'] = parsed_h
+
+    ms = s('marital_status', 40)
+    if ms:
+        key = ms.lower().replace(' ', '_').replace('-', '_')
+        aliases = {'unmarried': 'never_married', 'never_married': 'never_married', 'single': 'never_married', 'divorced': 'divorced', 'widowed': 'widowed', 'awaiting_divorce': 'awaiting_divorce'}
+        if key in aliases:
+            out['marital_status'] = aliases[key]
+
+    for key, limit in [
+        ('mother_tongue', 64), ('religion', 80), ('community', 80), ('sub_community', 80), ('gothram', 80),
+        ('raasi', 64), ('star', 64), ('highest_education', 120), ('occupation', 120), ('employer', 120),
+        ('city', 80), ('state', 80), ('country', 80), ('father_occupation', 120), ('mother_occupation', 120),
+        ('about', 2000), ('family_location', 160),
+    ]:
+        v = s(key, limit)
+        if v:
+            out[key] = v
+
+    manglik = s('manglik_status', 20)
+    if manglik:
+        m = manglik.lower().replace(' ', '_')
+        if m in ('yes', 'no', 'anshik', 'dont_know', "don't_know"):
+            out['manglik_status'] = 'dont_know' if m == "don't_know" else m
+
+    for key in ('annual_income_min', 'annual_income_max'):
+        v = _coerce_int(obj.get(key))
+        if v and 0 < v < 10_000_000_000:
+            out[key] = v
+    if 'annual_income_min' in out and 'annual_income_max' not in out:
+        out['annual_income_max'] = out['annual_income_min']
+    if 'annual_income_max' in out and 'annual_income_min' not in out:
+        out['annual_income_min'] = out['annual_income_max']
+
+    phone = s('contact_number', 32)
+    if phone:
+        digits = re.sub(r'\D', '', phone)
+        if len(digits) >= 10:
+            out['contact_number'] = digits[-10:]
+
+    for key in ('brothers', 'sisters'):
+        v = _coerce_int(obj.get(key))
+        if v is not None and 0 <= v <= 20:
+            out[key] = v
+
+    return out
+
+
 def parse_biodata_text(text: str) -> dict[str, Any]:
-    """Extract partner-profile fields from raw biodata text."""
+    """Extract partner-profile fields from raw biodata text (deterministic)."""
     raw = (text or '').strip()
     if not raw:
         return {}
@@ -493,44 +627,21 @@ def parse_biodata_text(text: str) -> dict[str, Any]:
         ('family_type', 'family_type', 64),
         ('father_occupation', 'father_occupation', 120),
         ('mother_occupation', 'mother_occupation', 120),
+        ('siblings', 'siblings', 120),
+        ('city', 'city', 80),
+        ('family_location', 'family_location', 160),
         ('about', 'about', 2000),
-        ('contact_person', 'contact_person_name', 120),
     ]:
         value = _find_labeled(raw, key)
         if value:
             fields[dest] = value[:limit]
-
-    # Father/mother combined lines like "Name, occupation"
-    father_name_job = _find_labeled(raw, 'father_name_job')
-    if father_name_job:
-        _, father_job = _split_name_job(father_name_job)
-        if father_job and 'father_occupation' not in fields:
-            fields['father_occupation'] = father_job[:120]
-        if 'family_details_notes' not in fields:
-            fields['family_details_notes'] = f"Father: {father_name_job}"[:300]
-    mother_name_job = _find_labeled(raw, 'mother_name_job')
-    if mother_name_job:
-        _, mother_job = _split_name_job(mother_name_job)
-        if mother_job and 'mother_occupation' not in fields:
-            fields['mother_occupation'] = mother_job[:120]
-
-    brothers = _count_people(_find_labeled(raw, 'brothers_position'))
-    sisters = _count_people(_find_labeled(raw, 'sisters_position'))
-    if brothers is not None:
-        fields['brothers'] = brothers
-    if sisters is not None:
-        fields['sisters'] = sisters
-
-    horoscope_notes = _extract_horoscope_notes(raw)
-    if horoscope_notes:
-        fields['horoscope_notes'] = horoscope_notes
 
     manglik = _parse_manglik(raw)
     if manglik:
         fields['manglik_status'] = manglik
 
     income = _parse_income_number(raw)
-    if income:
+    if income is not None:
         fields['annual_income_min'] = income
         fields['annual_income_max'] = income
 
@@ -538,19 +649,40 @@ def parse_biodata_text(text: str) -> dict[str, Any]:
     if phone:
         fields['contact_number'] = phone
 
-    location = _pick_location_parts(raw)
-    fields.update(location)
-    if location.get('city'):
-        fields.setdefault('family_location', location['city'])
+    # Age is useful for confidence/debugging on the client; don't force DOB.
+    age_match = AGE_RE.search(raw)
+    if age_match and 'date_of_birth' not in fields:
+        try:
+            fields['age_hint'] = int(age_match.group('age'))
+        except Exception:
+            pass
 
-    # If DOB missing but age present, don't guess DOB; age is still useful as hint.
-    age_value = _find_labeled(raw, 'age')
-    if age_value:
-        age_match = re.search(r'\b([1-9][0-9])\b', age_value)
-        if age_match:
-            age = int(age_match.group(1))
-            if 18 <= age <= 80:
-                fields['age_hint'] = age
+    # Avoid returning obviously noisy single-char values.
+    return {k: v for k, v in fields.items() if not (isinstance(v, str) and len(v.strip()) < 2)}
 
-    # Remove empty strings
-    return {k: v for k, v in fields.items() if v not in (None, '', [])}
+
+async def parse_biodata_text_async(text: str) -> dict[str, Any]:
+    """LLM-first extraction for noisy OCR text, merged with deterministic parsing."""
+    raw = (text or '').strip()
+    if not raw:
+        return {}
+
+    deterministic = parse_biodata_text(raw)
+    try:
+        llm_obj = await parse_biodata_with_groq(raw)
+        llm_fields = _normalize_llm_fields(llm_obj)
+    except Exception:
+        llm_fields = {}
+
+    merged = dict(deterministic)
+    # LLM wins for noisy OCR when it returns a valid normalized value; deterministic fills gaps.
+    for k, v in llm_fields.items():
+        if v is None:
+            continue
+        if isinstance(v, str) and not v.strip():
+            continue
+        merged[k] = v
+
+    if 'date_of_birth' in merged and 'age_hint' in merged:
+        merged.pop('age_hint', None)
+    return {k: v for k, v in merged.items() if not (isinstance(v, str) and len(v.strip()) < 2)}

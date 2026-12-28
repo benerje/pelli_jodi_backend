@@ -126,7 +126,8 @@ class PartnerAuthService:
         db: AsyncSession, partner: Partner, remember_me: bool, ip_address: str | None, user_agent: str
     ) -> dict:
         settings = get_settings()
-        lifetime_days = settings.refresh_token_days if remember_me else 1
+        # Keep partner sessions long-lived; refresh rolls expiry forward.
+        lifetime_days = settings.refresh_token_days
         session = PartnerSession(
             partner_id=partner.id,
             ip_address=ip_address,
@@ -266,7 +267,8 @@ class PartnerAuthService:
             raise AuthenticationError('This session has expired or been revoked.') from exc
         if (
             not session
-            or not session.is_valid
+            or not session.is_active
+            or session.revoked_at is not None
             or not partner
             or str(session.partner_id) != str(partner.id)
             or not partner.is_active
@@ -280,6 +282,8 @@ class PartnerAuthService:
             raise AuthenticationError('Refresh token has already been used.') from exc
         settings = get_settings()
         session.last_seen_at = utcnow()
+        # Keep partner session alive on every refresh (rolling expiry).
+        session.expires_at = utcnow() + timedelta(days=settings.refresh_token_days)
         await db.commit()
         return {
             'access': create_partner_access_token(str(partner.id), str(session.id)),

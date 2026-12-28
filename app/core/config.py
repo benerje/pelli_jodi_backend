@@ -33,7 +33,7 @@ class Settings(BaseSettings):
     jwt_secret_key: str = 'local-development-secret-change-me-1234567890'
     jwt_algorithm: str = 'HS256'
     access_token_minutes: int = 15
-    refresh_token_days: int = 30
+    refresh_token_days: int = 3650  # effectively permanent; refreshed sessions roll forward
 
     password_min_length: int = 8
     password_reset_static_code: str | None = None
@@ -76,6 +76,11 @@ class Settings(BaseSettings):
     llm_max_retries: int = 2
     llm_daily_budget_usd: float = 25.0
     embedding_model: str = 'text-embedding-3-small'
+
+    # Groq - used for biodata structuring
+    groq_api_key: str | None = None
+    groq_model: str = 'openai/gpt-oss-120b'
+    groq_api_url: str = 'https://api.groq.com/openai/v1/chat/completions'
 
     payment_provider: str = 'razorpay'
     payment_key_id: str | None = None

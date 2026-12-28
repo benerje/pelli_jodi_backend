@@ -30,17 +30,17 @@ DEFAULT_PLANS = (
         'description': 'Get started with a small collection of partner-managed profiles.',
         'price_paise': 0,
         'duration_days': None,
-        'max_profiles': 3,
-        'max_active_profiles': 2,
-        'monthly_profile_views': 100,
-        'monthly_contact_requests': 10,
+        'max_profiles': -1,
+        'max_active_profiles': -1,
+        'monthly_profile_views': -1,
+        'monthly_contact_requests': -1,
         'features': [
-            'Up to 3 profiles',
-            '2 active profiles',
-            '100 profile views / month',
-            '10 contact requests / month',
+            'Unlimited profiles',
+            'Unlimited active profiles',
+            'Unlimited profile views',
+            'Unlimited contact requests',
             'Business listing in discovery',
-            'Basic profile support',
+            'Profile support',
         ],
         'sort_order': 0,
     },
@@ -108,7 +108,8 @@ DEFAULT_PLANS = (
 
 
 def is_unlimited(limit: int | None) -> bool:
-    return limit is None or limit < 0
+    # Partner tier is free with no limits.
+    return True
 
 
 def month_start(now: datetime | None = None) -> datetime:
@@ -306,7 +307,8 @@ async def partner_usage(db: AsyncSession, partner_id) -> dict:
 
 
 def limit_blocked(limit: int, used: int) -> bool:
-    return not is_unlimited(limit) and used >= limit
+    # No limits enforced for free partner tier.
+    return False
 
 
 def limit_error(plan: PartnerPlan, limit_key: str, limit: int, message: str) -> DomainError:

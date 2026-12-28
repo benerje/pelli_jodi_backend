@@ -173,29 +173,24 @@ async def create_profile(
     return ok(await profile_service.partner_profile_payload(db, partner, profile))
 
 
+class BiodataImportRequest(BaseModel):
+    text: str = ''
+
+
 @portal_router.post('/profiles/import-biodata/')
 async def import_biodata(
+    payload: BiodataImportRequest,
     partner: Partner = Depends(get_current_partner),
-    image: UploadFile | None = File(default=None),
-    text: str = Form(default=''),
 ):
-    extracted_text = (text or '').strip()
-    image_name = (image.filename or '') if image is not None else ''
-    if image is not None:
-        content = await image.read()
-        if content:
-            ocr_text = ocr_service.extract_text_from_image(content, image.content_type)
-            extracted_text = '\n'.join(part for part in [extracted_text, ocr_text] if part).strip()
-        elif not extracted_text:
-            return ok({'extracted_text': '', 'fields': {}, 'message': f'The selected image could not be read{f" ({image_name})" if image_name else ""}. Please try another photo or paste the text.'})
+    extracted_text = (payload.text or '').strip()
     if not extracted_text:
-        return ok({'extracted_text': '', 'fields': {}, 'message': 'No text was detected. Try a clearer photo, or paste the biodata text and click Extract.'})
+        return ok({'extracted_text': '', 'fields': {}, 'message': 'Paste biodata text (or use photo scan) and then click Extract details.'})
 
-    fields = ocr_service.parse_biodata_text(extracted_text)
+    fields = await ocr_service.parse_biodata_text_async(extracted_text)
     return ok({
         'extracted_text': extracted_text,
         'fields': fields,
-        'message': 'Details extracted. Review and edit before saving.' if fields else 'Text extracted, but no known fields were detected. You can still copy details manually.',
+        'message': 'Details extracted. Review and edit before saving.' if fields else 'Text received, but no known fields were detected. You can still fill the form manually.',
     })
 
 

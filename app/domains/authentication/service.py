@@ -311,7 +311,7 @@ class AuthService:
         if revoked:
             raise AuthenticationError('Refresh token has been revoked.')
         session = await db.get(UserSession, payload.get('sid'))
-        if not session or not session.is_valid or str(payload.get('sub')) != str(session.user_id):
+        if not session or not session.is_active or session.revoked_at is not None or str(payload.get('sub')) != str(session.user_id):
             raise AuthenticationError('This session has expired or been revoked.')
         return payload, session
 
@@ -335,6 +335,8 @@ class AuthService:
             'expires_in': settings.access_token_minutes * 60,
         }
         session.last_seen_at = utcnow()
+        # Keep the session alive on every refresh (rolling expiry).
+        session.expires_at = utcnow() + timedelta(days=settings.refresh_token_days)
         await db.commit()
         return result
 

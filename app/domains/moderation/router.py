@@ -159,7 +159,7 @@ async def bulk_delete_profiles(
                 action='profile_deleted',
                 entity_type='profile',
                 entity_id=str(row.id),
-                meta={'reason': payload.reason[:500], 'owner_type': row.owner_type, 'bulk': True},
+                event_data={'reason': payload.reason[:500], 'owner_type': row.owner_type, 'bulk': True},
             )
         )
     await db.commit()
@@ -215,7 +215,7 @@ async def delete_profile(
             action='profile_deleted',
             entity_type='profile',
             entity_id=profile_id_str,
-            meta={'reason': payload.reason[:500], 'owner_type': owner_type},
+            event_data={'reason': payload.reason[:500], 'owner_type': owner_type},
         )
     )
     await db.commit()
