@@ -48,7 +48,7 @@ class Settings(BaseSettings):
     sms_webhook_url: str | None = None
     sms_webhook_token: str | None = None
 
-    cors_origins: str = 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000'
+    cors_origins: str = 'https://pellijodi.in,https://www.pellijodi.in,http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000'
     trusted_hosts: str = 'localhost,127.0.0.1,10.0.2.2,testserver'
     trust_proxy_headers: bool = False
     request_timeout_seconds: int = 30
