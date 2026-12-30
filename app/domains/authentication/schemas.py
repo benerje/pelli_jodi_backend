@@ -1,7 +1,7 @@
 import re
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 MOBILE_PATTERN = re.compile(r'^[6-9]\d{9}$')
 EMAIL_PATTERN = re.compile(r'^[^@\s]+@[^@\s]+\.[^@\s]+$')
@@ -70,6 +70,17 @@ class LoginRequest(DeviceFields):
     @classmethod
     def valid_identifier(cls, value: str) -> str:
         return normalize_identifier(value)
+
+
+class GoogleLoginRequest(DeviceFields):
+    id_token: str | None = Field(default=None, min_length=10, max_length=4096)
+    access_token: str | None = Field(default=None, min_length=10, max_length=4096)
+
+    @model_validator(mode='after')
+    def require_token(self) -> 'GoogleLoginRequest':
+        if not self.id_token and not self.access_token:
+            raise ValueError('Provide a Google id_token or access_token.')
+        return self
 
 
 class ForgotPasswordRequest(BaseModel):

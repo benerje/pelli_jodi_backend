@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     jwt_algorithm: str = 'HS256'
     access_token_minutes: int = 15
     refresh_token_days: int = 3650  # effectively permanent; refreshed sessions roll forward
+    google_client_ids: str = ''
 
     password_min_length: int = 8
     password_reset_static_code: str | None = None

@@ -181,3 +181,28 @@ def test_existing_phone_account_without_password_requires_reset(client):
     )
     assert reset.status_code == 200, reset.text
     assert login(client, '9111111111', password='Freshpass123!').status_code == 200
+
+
+def test_google_login_creates_and_reuses_user(client, monkeypatch):
+    from app.domains.authentication.service import AuthService
+
+    async def fake_verify(id_token, access_token):
+        return {'email': 'GoogleUser@Example.com', 'email_verified': True}
+
+    monkeypatch.setattr(AuthService, '_verify_google_token', staticmethod(fake_verify))
+
+    first = client.post('/api/v1/auth/google/', json={'access_token': 'valid-google-token'})
+    assert first.status_code == 200, first.text
+    first_data = first.json()['data']
+    assert first_data['is_new_user'] is True
+    assert first_data['user']['email'] == 'googleuser@example.com'
+    assert first_data['access']
+
+    second = client.post('/api/v1/auth/google/', json={'id_token': 'valid-google-id-token'})
+    assert second.status_code == 200, second.text
+    second_data = second.json()['data']
+    assert second_data['is_new_user'] is False
+    assert second_data['user']['id'] == first_data['user']['id']
+
+    missing = client.post('/api/v1/auth/google/', json={})
+    assert missing.status_code == 422

@@ -13,6 +13,7 @@ from app.shared.responses import ok
 
 from .schemas import (
     ForgotPasswordRequest,
+    GoogleLoginRequest,
     LoginRequest,
     LogoutRequest,
     RefreshRequest,
@@ -51,6 +52,17 @@ async def register(payload: RegisterRequest, request: Request, db: AsyncSession 
 @router.post('/login/')
 async def login(payload: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
     result = await AuthService.login(
+        db,
+        payload.model_dump(),
+        client_ip(request),
+        request.headers.get('User-Agent', ''),
+    )
+    return ok(result)
+
+
+@router.post('/google/')
+async def google_login(payload: GoogleLoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    result = await AuthService.google_login(
         db,
         payload.model_dump(),
         client_ip(request),

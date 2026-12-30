@@ -3,6 +3,8 @@ import hmac
 import secrets
 from datetime import UTC, datetime, timedelta
 
+import httpx
+
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -192,6 +194,76 @@ class AuthService:
         AuthService._record_history(db, user.id, identifier, ip_address, user_agent, True)
         return await AuthService._issue_session(
             db, user, payload, ip_address, user_agent, False, profile=user.profile
+        )
+
+    @staticmethod
+    async def _verify_google_token(id_token: str | None, access_token: str | None) -> dict:
+        settings = get_settings()
+        allowed_audiences = {
+            cid.strip() for cid in (settings.google_client_ids or '').split(',') if cid.strip()
+        }
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            if id_token:
+                resp = await client.get(
+                    'https://oauth2.googleapis.com/tokeninfo',
+                    params={'id_token': id_token},
+                )
+                if resp.status_code != 200:
+                    raise AuthenticationError('Could not verify Google sign-in token.')
+                claims = resp.json()
+                if str(claims.get('email_verified', '')).lower() != 'true':
+                    raise AuthenticationError('Google account email is not verified.')
+                if allowed_audiences and claims.get('aud') not in allowed_audiences:
+                    raise AuthenticationError('Google sign-in token audience is invalid.')
+                return claims
+
+            resp = await client.get(
+                'https://www.googleapis.com/oauth2/v3/userinfo',
+                headers={'Authorization': f'Bearer {access_token}'},
+            )
+            if resp.status_code != 200:
+                raise AuthenticationError('Could not verify Google sign-in token.')
+            claims = resp.json()
+            if not claims.get('email_verified'):
+                raise AuthenticationError('Google account email is not verified.')
+            if allowed_audiences:
+                info_resp = await client.get(
+                    'https://oauth2.googleapis.com/tokeninfo',
+                    params={'access_token': access_token},
+                )
+                if info_resp.status_code != 200:
+                    raise AuthenticationError('Could not verify Google sign-in token.')
+                info = info_resp.json()
+                if info.get('aud') not in allowed_audiences and info.get('azp') not in allowed_audiences:
+                    raise AuthenticationError('Google sign-in token audience is invalid.')
+            return claims
+
+    @staticmethod
+    async def google_login(db: AsyncSession, payload: dict, ip_address: str | None, user_agent: str) -> dict:
+        claims = await AuthService._verify_google_token(
+            payload.get('id_token'), payload.get('access_token')
+        )
+        email = (claims.get('email') or '').strip().lower()
+        if not email:
+            raise AuthenticationError('Google account did not provide an email address.')
+
+        user = await AuthService._find_user(db, email)
+        is_new_user = False
+        if not user:
+            user = User(email=email, password_hash='')
+            db.add(user)
+            try:
+                await db.flush()
+            except IntegrityError as exc:
+                await db.rollback()
+                raise DomainError('account_conflict', 'An account with this email already exists.', 409) from exc
+            is_new_user = True
+        elif not user.is_active:
+            raise DomainError('account_unavailable', 'This account is unavailable. Contact support.', 403)
+
+        AuthService._record_history(db, user.id, email, ip_address, user_agent, True)
+        return await AuthService._issue_session(
+            db, user, payload, ip_address, user_agent, is_new_user, profile=None if is_new_user else user.profile
         )
 
     @staticmethod

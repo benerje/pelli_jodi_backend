@@ -4,7 +4,7 @@ from typing import Any
 
 import jwt
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2.exceptions import Argon2Error, VerifyMismatchError
 
 from app.core.config import get_settings
 from app.core.exceptions import AuthenticationError
@@ -17,9 +17,11 @@ def hash_secret(value: str) -> str:
 
 
 def verify_secret(hashed: str, value: str) -> bool:
+    if not hashed:
+        return False
     try:
         return _password_hasher.verify(hashed, value)
-    except VerifyMismatchError:
+    except (VerifyMismatchError, Argon2Error):
         return False
 
 

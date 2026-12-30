@@ -65,6 +65,8 @@ services:
         value: openai/gpt-oss-120b
       - key: CORS_ORIGINS
         value: https://pellijodi.in,https://www.pellijodi.in,http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000,http://127.0.0.1:3000
+      - key: GOOGLE_CLIENT_IDS
+        value: 806152714439-hhpopl766vvvu6h2mfr1m35ohss4tkm7.apps.googleusercontent.com,806152714439-pcp93iqc95n8sqqmraigmdba40vt4kh7.apps.googleusercontent.com
       - key: TRUSTED_HOSTS
         fromService:
           type: web
